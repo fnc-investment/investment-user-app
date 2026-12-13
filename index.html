@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Investment — User App</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+  <h1>💼 Investment</h1>
+  <div>
+    <button class="outline small" id="themeBtn">🌙 ডার্ক</button>
+    <button class="outline small hidden" id="logoutBtn">লগআউট</button>
+  </div>
+</header>
+<div class="wrap">
+
+  <!-- ===== Auth ===== -->
+  <section id="authView">
+    <div class="card">
+      <h2 id="authTitle">লগইন</h2>
+      <div id="nameField" class="hidden"><label>নাম</label><input id="nameInput" placeholder="আপনার নাম"></div>
+      <label>মোবাইল নম্বর</label><input id="phoneInput" inputmode="tel" placeholder="01XXXXXXXXX">
+      <label>পাসওয়ার্ড</label><input id="passwordInput" type="password" placeholder="কমপক্ষে ৬ অক্ষর">
+      <div id="refField" class="hidden"><label>রেফারেল কোড (ঐচ্ছিক)</label><input id="refInput" placeholder="যেমন: INV-ABC123"></div>
+      <p class="error" id="authError"></p>
+      <button id="authBtn" style="width:100%">লগইন</button>
+      <p class="muted" style="text-align:center"><a href="#" id="toggleAuth">অ্যাকাউন্ট নেই? সাইনআপ করুন</a></p>
+      <p class="muted">বিনিয়োগে ঝুঁকি আছে। লাভের কোনো গ্যারান্টি দেওয়া হয় না।</p>
+    </div>
+  </section>
+
+  <!-- ===== App ===== -->
+  <section id="appView" class="hidden">
+    <nav class="tabs">
+      <button data-tab="dashboard" class="active">ড্যাশবোর্ড</button>
+      <button data-tab="plans">প্ল্যান</button>
+      <button data-tab="deposit">ডিপোজিট</button>
+      <button data-tab="withdraw">উইথড্র</button>
+      <button data-tab="referral">রেফারেল</button>
+      <button data-tab="history">হিস্ট্রি</button>
+      <button data-tab="notices">নোটিফিকেশন <span id="noticeCount"></span></button>
+      <button data-tab="profile">প্রোফাইল</button>
+    </nav>
+
+    <div id="tab-dashboard">
+      <div class="grid">
+        <div class="card stat"><div class="label">বর্তমান ব্যালেন্স</div><div class="value" id="dBalance">৳0</div></div>
+        <div class="card stat"><div class="label">মোট বিনিয়োগ</div><div class="value" id="dInvested">৳0</div></div>
+        <div class="card stat"><div class="label">মোট লাভ (ক্লেইম করা)</div><div class="value" id="dProfit">৳0</div></div>
+        <div class="card stat"><div class="label">সক্রিয় বিনিয়োগ</div><div class="value" id="dActive">0</div></div>
+        <div class="card stat"><div class="label">জমা হওয়া লাভ (ক্লেইমযোগ্য)</div><div class="value" id="dAccrued">৳0</div></div>
+        <div class="card stat"><div class="label">উইথড্র অবস্থা</div><div class="value" id="dWithdraw" style="font-size:16px">—</div></div>
+      </div>
+      <button id="claimBtn" style="width:100%">জমা হওয়া লাভ ক্লেইম করুন</button>
+    </div>
+
+    <div id="tab-plans" class="hidden"><div id="planList"></div></div>
+
+    <div id="tab-deposit" class="hidden">
+      <div class="card">
+        <h3>ডিপোজিট অনুরোধ</h3>
+        <p class="muted">আগে নিচের নম্বরে Send Money করুন, তারপর TrxID দিয়ে অনুরোধ পাঠান। অ্যাডমিন যাচাই করে অনুমোদন দিলে ব্যালেন্স যোগ হবে।</p>
+        <p class="muted" id="payNumbers">পেমেন্ট নম্বর অ্যাডমিনের কাছ থেকে জেনে নিন।</p>
+        <label>পরিমাণ (টাকা)</label><input id="depAmount" type="number" min="1">
+        <label>পদ্ধতি</label>
+        <select id="depMethod"><option>bKash</option><option>Nagad</option><option>Rocket</option></select>
+        <label>Transaction ID (TrxID)</label><input id="depTrx" placeholder="যেমন: 9HX7K2LMNP">
+        <button id="depBtn" style="width:100%">ডিপোজিট অনুরোধ পাঠান</button>
+      </div>
+    </div>
+
+    <div id="tab-withdraw" class="hidden">
+      <div class="card">
+        <h3>উইথড্র অনুরোধ</h3>
+        <p class="muted">সর্বনিম্ন উইথড্র ৳100। অনুরোধ পাঠালেই পরিমাণটা ব্যালেন্স থেকে ধরে (hold) রাখা হবে; অ্যাডমিন প্রত্যাখ্যান করলে ফেরত পাবেন।</p>
+        <label>পরিমাণ (টাকা)</label><input id="wdAmount" type="number" min="100">
+        <label>পদ্ধতি</label>
+        <select id="wdMethod"><option>bKash</option><option>Nagad</option><option>Rocket</option></select>
+        <label>অ্যাকাউন্ট নম্বর</label><input id="wdAccount" inputmode="tel" placeholder="01XXXXXXXXX">
+        <button id="wdBtn" style="width:100%">উইথড্র অনুরোধ পাঠান</button>
+      </div>
+    </div>
+
+    <div id="tab-referral" class="hidden">
+      <div class="card">
+        <h3>আমার রেফারেল কোড</h3>
+        <div class="value" id="myRefCode" style="font-size:26px;font-weight:700">—</div>
+        <p class="muted">আপনার কোড দিয়ে কেউ যোগ দিয়ে ডিপোজিট অনুমোদন পেলে আপনি বোনাস পাবেন (ডিপোজিটের ৫%)।</p>
+        <button class="outline" id="copyRefBtn">কোড কপি করুন</button>
+      </div>
+      <div class="card"><h3>রেফারেল আয়ের হিস্ট্রি</h3><div id="refHistory"></div></div>
+    </div>
+
+    <div id="tab-history" class="hidden">
+      <nav class="tabs">
+        <button data-hist="deposits" class="active">ডিপোজিট</button>
+        <button data-hist="withdrawals">উইথড্র</button>
+        <button data-hist="investments">বিনিয়োগ</button>
+        <button data-hist="profits">লাভ</button>
+      </nav>
+      <div class="card"><div id="historyList"></div></div>
+    </div>
+
+    <div id="tab-notices" class="hidden"><div class="card"><h3>নোটিফিকেশন</h3><div id="noticeList"></div></div></div>
+
+    <div id="tab-profile" class="hidden">
+      <div class="card">
+        <h3>প্রোফাইল</h3>
+        <div class="row"><span class="muted">নাম</span><b id="pName">—</b></div>
+        <div class="row"><span class="muted">মোবাইল</span><b id="pPhone">—</b></div>
+        <div class="row"><span class="muted">UID</span><b id="pUid" style="word-break:break-all">—</b></div>
+        <div class="row"><span class="muted">ব্যালেন্স</span><b id="pBalance">—</b></div>
+        <div class="row"><span class="muted">অবস্থা</span><b id="pStatus">—</b></div>
+      </div>
+    </div>
+  </section>
+</div>
+<div id="toast"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
