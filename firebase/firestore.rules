@@ -1,0 +1,116 @@
+rules_version = '2';
+// Investment System — Firestore Security Rules
+// নীতি: ইউজার শুধু নিজের ডেটা দেখতে/তৈরি করতে পারবে।
+// অ্যাডমিন = admins/{uid} ডকুমেন্ট আছে এমন ইউজার।
+// সতর্কতা: ব্যালেন্সের হিসাব ক্লায়েন্ট-সাইডে হয় বলে rules দিয়ে সব
+// জালিয়াতি ঠেকানো যায় না — প্রোডাকশনে Cloud Functions ব্যবহার করুন (README দেখুন)।
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+
+    // অ্যাডমিন তালিকা: শুধু নিজেরটা পড়া যায় (অ্যাডমিন কিনা যাচাইয়ে),
+    // তৈরি/মোছা শুধু Firebase Console থেকে (ক্লায়েন্ট থেকে কখনোই নয়)।
+    match /admins/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      // সাইনআপ: নিজের ডকুমেন্ট, ব্যালেন্স 0 থেকে শুরু বাধ্যতামূলক
+      allow create: if isOwner(uid)
+        && request.resource.data.balance == 0
+        && request.resource.data.totalInvested == 0
+        && request.resource.data.totalProfit == 0
+        && request.resource.data.status == 'active';
+      // ইউজার নিজের ব্যালেন্স আপডেট করতে পারে (বিনিয়োগ/hold/ক্লেইম ফ্লো),
+      // কিন্তু status, referralCode, referredBy, phone বদলাতে পারে না,
+      // ব্যালেন্স ঋণাত্মক হতে পারে না।
+      allow update: if isAdmin() || (isOwner(uid)
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.referralCode == resource.data.referralCode
+        && request.resource.data.referredBy == resource.data.referredBy
+        && request.resource.data.phone == resource.data.phone
+        && request.resource.data.balance >= 0);
+      allow delete: if false;
+    }
+
+    // রেফারেল কোড → UID (সাইনআপের সময় রেফারার খুঁজতে)
+    match /referralCodes/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow list, update, delete: if false;
+    }
+
+    // ব্যবহৃত TrxID (ডুপ্লিকেট ডিপোজিট ঠেকাতে)
+    match /trxIds/{trxId} {
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow list, update, delete: if false;
+    }
+
+    match /plans/{planId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /deposits/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.amount > 0;
+      allow update, delete: if isAdmin();
+    }
+
+    match /withdrawals/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.amount >= 100;
+      allow update, delete: if isAdmin();
+    }
+
+    match /investments/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'active'
+        && request.resource.data.claimedAmount == 0
+        && request.resource.data.amount > 0;
+      // ইউজার শুধু লাভ ক্লেইমের ফিল্ড বদলাতে পারে
+      allow update: if isAdmin() || (signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.amount == resource.data.amount
+        && request.resource.data.profitPercent == resource.data.profitPercent
+        && request.resource.data.claimedAmount >= resource.data.claimedAmount);
+      allow delete: if false;
+    }
+
+    match /profits/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isAdmin() || (signedIn() && request.resource.data.userId == request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    match /referrals/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.referrerId == request.auth.uid);
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /notifications/{id} {
+      allow read: if isAdmin() || (signedIn()
+        && (resource.data.userId == request.auth.uid || resource.data.userId == 'all'));
+      allow create, update, delete: if isAdmin();
+    }
+  }
+}
