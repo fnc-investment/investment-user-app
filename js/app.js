@@ -9,6 +9,7 @@ let myInvestments = [], myClaimRequests = [], historyCache = { deposits: [], wit
 let activeHist = "deposits";
 let myNotices = [], readNoticeIds = new Set();
 let welcomeSettings = null, welcomeRequest = null;
+let paymentSettings = null, depStep = 1;
 let myCheckins = [], myRedeems = [], myMessages = [];
 let planDocs = [], planSeats = {};
 
@@ -143,6 +144,10 @@ function startListeners(uid) {
   unsubs.push(db.collection("settings").doc("welcomeBonus").onSnapshot(doc => {
     welcomeSettings = doc.exists ? doc.data() : null; renderWelcome();
   }, err => console.warn("settings", err.message)));
+  // ডিপোজিটের বিকাশ নম্বর (অ্যাডমিন সেট করেন)
+  unsubs.push(db.collection("settings").doc("payment").onSnapshot(doc => {
+    paymentSettings = doc.exists ? doc.data() : null; renderDepositStep();
+  }, err => console.warn("settings/payment", err.message)));
   unsubs.push(db.collection("welcomeBonusRequests").doc(uid).onSnapshot(doc => {
     welcomeRequest = doc.exists ? doc.data() : null; renderWelcome();
   }, err => console.warn("welcomeBonusRequests", err.message)));
@@ -424,12 +429,62 @@ window.invest = async planId => {
   } catch (e) { toast("সমস্যা: " + e.message); }
 };
 
-// ---------- Deposit ----------
+// ---------- Deposit (শুধু বিকাশ, ৩ ধাপ: পরিমাণ → নম্বর → TrxID) ----------
+const DEFAULT_BKASH_NUMBER = "01641568707"; // অ্যাডমিন সেট না করলে এই নম্বর দেখাবে
+function depBkashNumber() {
+  const n = (paymentSettings && paymentSettings.bKash) || DEFAULT_BKASH_NUMBER;
+  return /^01\d{9}$/.test(String(n || "")) ? String(n) : "";
+}
+function renderDepositStep() {
+  [1, 2, 3].forEach(s => $("depStep" + s).classList.toggle("hidden", s !== depStep));
+  document.querySelectorAll("#depSteps [data-step]").forEach(el =>
+    el.classList.toggle("active", Number(el.dataset.step) === depStep));
+  const amount = Number($("depAmount").value) || 0;
+  $("depAmountShow").textContent = taka(amount);
+  $("depAmountWarn").textContent = taka(amount);
+  $("depAmountShow3").textContent = taka(amount);
+  const num = depBkashNumber();
+  $("depBkashNumber").textContent = num || "—";
+  $("depNumberShow3").textContent = num || "—";
+  $("depInstructions").textContent =
+    (paymentSettings && paymentSettings.instructions) || "";
+  $("depNumberBox").classList.toggle("hidden", !num);
+  $("depNoNumber").classList.toggle("hidden", !!num);
+  $("depNext2").disabled = !num;
+  $("depBtn").disabled = !num;
+}
+function gotoDepStep(s) { depStep = s; renderDepositStep(); }
+document.querySelectorAll("#depChips [data-amount]").forEach(b =>
+  b.onclick = () => { $("depAmount").value = b.dataset.amount; });
+$("depNext1").onclick = () => {
+  const amount = Number($("depAmount").value);
+  if (!amount || amount <= 0 || amount > 10000000)
+    return toast("সঠিক পরিমাণ দিন (সর্বনিম্ন ৳1, সর্বোচ্চ ৳1,00,00,000)।");
+  if (profile && profile.status === "blocked")
+    return toast("অ্যাকাউন্ট ব্লক থাকায় ডিপোজিট করা যাবে না।");
+  gotoDepStep(2);
+};
+$("depBack2").onclick = () => gotoDepStep(1);
+$("depNext2").onclick = () => {
+  if (!depBkashNumber()) return toast("অ্যাডমিন এখনো বিকাশ নম্বর সেট করেননি।");
+  gotoDepStep(3);
+};
+$("depBack3").onclick = () => gotoDepStep(2);
+$("depCopyBtn").onclick = async () => {
+  const num = depBkashNumber();
+  if (!num) return;
+  try { await navigator.clipboard.writeText(num); toast("বিকাশ নম্বর কপি হয়েছে: " + num); }
+  catch (e) { toast("কপি হয়নি, নম্বরটা লিখে নিন: " + num); }
+};
+renderDepositStep();
+
 $("depBtn").onclick = async () => {
   const amount = Number($("depAmount").value), trx = $("depTrx").value.trim();
+  if (!depBkashNumber()) return toast("অ্যাডমিন এখনো বিকাশ নম্বর সেট করেননি, ডিপোজিট সাবমিট করা যাবে না।");
   if (!amount || amount <= 0 || amount > 10000000) return toast("সঠিক পরিমাণ দিন (সর্বোচ্চ ৳1,00,00,000)।");
   if (trx.length < 6) return toast("সঠিক Transaction ID দিন।");
   if (profile && profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় ডিপোজিট করা যাবে না।");
+  $("depBtn").disabled = true;
   try {
     // TrxID রেকর্ড ও ডিপোজিট অনুরোধ একই transaction-এ: মাঝপথে ব্যর্থ হলে
     // TrxID পুড়ে যাবে না, আর একই TrxID দ্বিতীয়বার ব্যবহারও হবে না
@@ -442,13 +497,15 @@ $("depBtn").onclick = async () => {
       tx.set(trxRef, { userId: currentUser.uid, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
       tx.set(depRef, {
         userId: currentUser.uid, userPhone: profile.phone, amount,
-        method: $("depMethod").value, trxId: trx, status: "pending",
+        method: "bKash", trxId: trx, status: "pending",
         createdAt: firebase.firestore.FieldValue.serverTimestamp()
       });
     });
     $("depAmount").value = ""; $("depTrx").value = "";
+    gotoDepStep(1);
     toast("✅ ডিপোজিট অনুরোধ পাঠানো হয়েছে। অ্যাডমিন যাচাই করবেন।");
   } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { renderDepositStep(); }
 };
 
 // ---------- Withdraw (hold-on-request) ----------
