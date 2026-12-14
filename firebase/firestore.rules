@@ -200,7 +200,7 @@ service cloud.firestore {
         && request.resource.data.amount is number
         && request.resource.data.amount > 0
         && request.resource.data.amount <= 10000000
-        && validMethod(request.resource.data.method)
+        && request.resource.data.method == 'bKash'
         && request.resource.data.trxId is string
         && request.resource.data.trxId.size() >= 6
         && request.resource.data.trxId.size() <= 64
@@ -317,16 +317,23 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    // অ্যাপ সেটিংস (এখন শুধু welcomeBonus): সাইন-ইন ইউজার পড়তে পারবে,
-    // শুধু অ্যাডমিন বদলাতে পারবেন।
+    // অ্যাপ সেটিংস (welcomeBonus + payment): সাইন-ইন ইউজার পড়তে পারবে,
+    // শুধু অ্যাডমিন বদলাতে পারবেন। payment = ডিপোজিটের বিকাশ নম্বর।
     match /settings/{id} {
       allow read: if signedIn();
-      allow create, update: if isAdmin() && id == 'welcomeBonus'
-        && request.resource.data.keys().hasOnly(['amount', 'enabled'])
-        && request.resource.data.amount is number
-        && request.resource.data.amount >= 0
-        && request.resource.data.amount <= 10000
-        && request.resource.data.enabled is bool;
+      allow create, update: if isAdmin() && (
+        (id == 'welcomeBonus'
+          && request.resource.data.keys().hasOnly(['amount', 'enabled'])
+          && request.resource.data.amount is number
+          && request.resource.data.amount >= 0
+          && request.resource.data.amount <= 10000
+          && request.resource.data.enabled is bool)
+        || (id == 'payment'
+          && request.resource.data.keys().hasOnly(['bKash', 'instructions'])
+          && request.resource.data.bKash is string
+          && request.resource.data.bKash.matches('01[0-9]{9}')
+          && request.resource.data.instructions is string
+          && request.resource.data.instructions.size() <= 500));
       allow delete: if false;
     }
 
