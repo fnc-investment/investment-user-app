@@ -36,6 +36,32 @@ service cloud.firestore {
         && userDoc(request.auth.uid).status != 'blocked');
     }
     function validMethod(m) { return m in ['bKash', 'Nagad', 'Rocket']; }
+    function planDoc(planId) {
+      return get(/databases/$(database)/documents/plans/$(planId)).data;
+    }
+    // সিট কাউন্টার বাড়ানো শুধু আসল বিনিয়োগের transaction-এর ভেতরেই:
+    // একই transaction-এ নিজের ব্যালেন্স থেকে অন্তত প্ল্যানের সর্বনিম্ন
+    // পরিমাণ কেটে totalInvested-এ যোগ হতে হবে। আলাদা করে কাউন্টার
+    // বাড়িয়ে সিট ভরাট (griefing) করা যাবে না।
+    function seatIncrementOk(planId) {
+      return notBlockedOrAdmin()
+        && exists(/databases/$(database)/documents/plans/$(planId))
+        && request.resource.data.keys().hasOnly(['count', 'investmentId'])
+        && request.resource.data.count is int
+        && request.resource.data.investmentId is string
+        // একই transaction-এ এই প্ল্যানেই নিজের নতুন বিনিয়োগ তৈরি হতে হবে
+        && getAfter(/databases/$(database)/documents/investments/$(request.resource.data.investmentId)).data.planId
+           == planId
+        && getAfter(/databases/$(database)/documents/investments/$(request.resource.data.investmentId)).data.userId
+           == request.auth.uid
+        && userDocAfter(request.auth.uid).totalInvested
+             - userDoc(request.auth.uid).totalInvested
+           == userDoc(request.auth.uid).balance
+             - userDocAfter(request.auth.uid).balance
+        && userDoc(request.auth.uid).balance
+             - userDocAfter(request.auth.uid).balance
+           >= planDoc(planId).minAmount;
+    }
 
     match /admins/{uid} {
       allow get: if isOwner(uid) || isAdmin();
@@ -132,7 +158,31 @@ service cloud.firestore {
         && request.resource.data.durationDays is number
         && request.resource.data.durationDays >= 1
         && request.resource.data.durationDays <= 3650
-        && request.resource.data.status in ['active', 'off'];
+        && request.resource.data.status in ['active', 'off']
+        // seatLimit ঐচ্ছিক: না থাকলে বা 0 হলে সিট সীমাহীন
+        && (!('seatLimit' in request.resource.data)
+            || (request.resource.data.seatLimit is number
+                && request.resource.data.seatLimit >= 0
+                && request.resource.data.seatLimit <= 1000000));
+      allow delete: if isAdmin();
+    }
+
+    // প্ল্যানের সিট কাউন্টার: বিনিয়োগের একই transaction-এ ঠিক ১ বাড়তে হবে
+    // (investments create-এ getAfter দিয়ে মেলানো হয়)। অ্যাডমিন ভুল
+    // সংখ্যা ঠিক করতে পারবেন (যেমন পুরনো বিনিয়োগের হিসাব বসানো)।
+    match /planSeats/{planId} {
+      allow read: if signedIn();
+      allow create: if (isAdmin()
+          && request.resource.data.keys().hasOnly(['count', 'investmentId'])
+          && request.resource.data.count is int
+          && request.resource.data.count >= 0)
+        || (seatIncrementOk(planId) && request.resource.data.count == 1);
+      allow update: if (isAdmin()
+          && request.resource.data.keys().hasOnly(['count', 'investmentId'])
+          && request.resource.data.count is int
+          && request.resource.data.count >= 0)
+        || (seatIncrementOk(planId)
+            && request.resource.data.count == resource.data.count + 1);
       allow delete: if isAdmin();
     }
 
@@ -210,7 +260,19 @@ service cloud.firestore {
         && userDocAfter(request.auth.uid).balance
            == userDoc(request.auth.uid).balance - request.resource.data.amount
         && userDocAfter(request.auth.uid).totalInvested
-           == userDoc(request.auth.uid).totalInvested + request.resource.data.amount;
+           == userDoc(request.auth.uid).totalInvested + request.resource.data.amount
+        // সিট: একই transaction-এ planSeats কাউন্টার ঠিক ১ বাড়তে হবে,
+        // আর seatLimit থাকলে (0-এর বেশি) সীমা ছাড়ানো যাবে না।
+        && getAfter(/databases/$(database)/documents/planSeats/$(request.resource.data.planId)).data.count
+           == (exists(/databases/$(database)/documents/planSeats/$(request.resource.data.planId))
+               ? get(/databases/$(database)/documents/planSeats/$(request.resource.data.planId)).data.count + 1
+               : 1)
+        && getAfter(/databases/$(database)/documents/planSeats/$(request.resource.data.planId)).data.investmentId
+           == id
+        && (!('seatLimit' in planDoc(request.resource.data.planId))
+            || planDoc(request.resource.data.planId).seatLimit == 0
+            || getAfter(/databases/$(database)/documents/planSeats/$(request.resource.data.planId)).data.count
+               <= planDoc(request.resource.data.planId).seatLimit);
       // claimedAmount/status শুধু অ্যাডমিন বদলাবে (লাভ approve-এর সময়)।
       allow update: if isAdmin();
       allow delete: if false;
@@ -253,6 +315,98 @@ service cloud.firestore {
       allow read: if isAdmin() || (signedIn()
         && (resource.data.userId == request.auth.uid || resource.data.userId == 'all'));
       allow create, update, delete: if isAdmin();
+    }
+
+    // অ্যাপ সেটিংস (এখন শুধু welcomeBonus): সাইন-ইন ইউজার পড়তে পারবে,
+    // শুধু অ্যাডমিন বদলাতে পারবেন।
+    match /settings/{id} {
+      allow read: if signedIn();
+      allow create, update: if isAdmin() && id == 'welcomeBonus'
+        && request.resource.data.keys().hasOnly(['amount', 'enabled'])
+        && request.resource.data.amount is number
+        && request.resource.data.amount >= 0
+        && request.resource.data.amount <= 10000
+        && request.resource.data.enabled is bool;
+      allow delete: if false;
+    }
+
+    // ওয়েলকাম বোনাসের অনুরোধ: ডকুমেন্ট ID = uid, তাই জীবনে একবারই
+    // তৈরি করা যায় (create-only)। পরিমাণ settings-এর সঙ্গে মিলতে হবে;
+    // টাকা যোগ হবে শুধু অ্যাডমিন approve করলে।
+    match /welcomeBonusRequests/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid) && notBlockedOrAdmin()
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'userPhone', 'amount', 'status', 'createdAt'])
+        && request.resource.data.userId == uid
+        && request.resource.data.userPhone == userDoc(uid).phone
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/settings/welcomeBonus)
+        && get(/databases/$(database)/documents/settings/welcomeBonus).data.enabled == true
+        && request.resource.data.amount
+           == get(/databases/$(database)/documents/settings/welcomeBonus).data.amount
+        && request.resource.data.amount > 0;
+      allow update, delete: if isAdmin();
+    }
+
+    // লাইভ সাপোর্ট চ্যাট: ইউজার শুধু নিজের থ্রেডে sender='user' পাঠাতে
+    // পারবে, অ্যাডমিন sender='admin' উত্তর দেবেন। বদল/মোছা যাবে না।
+    match /messages/{id} {
+      allow read: if isAdmin()
+        || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create: if request.resource.data.keys().hasOnly(
+             ['userId', 'userPhone', 'sender', 'text', 'createdAt'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 1
+        && request.resource.data.text.size() <= 1000
+        && request.resource.data.createdAt == request.time
+        && ((notBlockedOrAdmin()
+             && request.resource.data.sender == 'user'
+             && request.resource.data.userId == request.auth.uid
+             && request.resource.data.userPhone == userDoc(request.auth.uid).phone)
+            || (isAdmin()
+             && request.resource.data.sender == 'admin'
+             && exists(/databases/$(database)/documents/users/$(request.resource.data.userId))
+             && request.resource.data.userPhone
+                == userDoc(request.resource.data.userId).phone));
+      allow update, delete: if false;
+    }
+
+    // প্রতিদিনের চেক-ইন: ডকুমেন্ট ID = {uid}_{YYYY-MM-DD}, তাই দিনে
+    // একবারের বেশি হবে না। তারিখ ক্লায়েন্টের (Asia/Dhaka) — rules
+    // সার্ভারের তারিখের সঙ্গে মেলাতে পারে না, সীমাটা README-তে আছে।
+    match /checkins/{id} {
+      allow read: if isAdmin()
+        || (signedIn() && resource.data.uid == request.auth.uid);
+      allow create: if notBlockedOrAdmin()
+        && request.resource.data.keys().hasOnly(['uid', 'date', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.date is string
+        && request.resource.data.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && id == request.auth.uid + '_' + request.resource.data.date
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // পয়েন্ট রিডিমের অনুরোধ (১০ পয়েন্ট = ৳10, সর্বনিম্ন ১০ পয়েন্ট)।
+    // চেক-ইনের সংখ্যা rules দিয়ে গোনা যায় না; অ্যাডমিন approve-এর
+    // সময় সংখ্যা দেখে যাচাই করেন, আর redeemedPoints শুধু অ্যাডমিনই
+    // বাড়াতে পারেন (users update-এর মালিক-পথে ওই ফিল্ড নেই)।
+    match /pointsRedeemRequests/{id} {
+      allow read: if isAdmin()
+        || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create: if notBlockedOrAdmin()
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'userPhone', 'points', 'status', 'createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.userPhone == userDoc(request.auth.uid).phone
+        && request.resource.data.status == 'pending'
+        && request.resource.data.points is int
+        && request.resource.data.points >= 10
+        && request.resource.data.points <= 100000
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if isAdmin();
     }
 
     // নোটিফিকেশন পড়ার রেকর্ড: ডকুমেন্ট ID = {uid}_{notificationId}।
