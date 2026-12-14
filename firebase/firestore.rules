@@ -73,8 +73,9 @@ service cloud.firestore {
       // totalInvested বাড়লে ঠিক ব্যালেন্স কমার পরিমাণেই বাড়তে হবে
       // (বিনিয়োগ ফ্লো), নইলে অপরিবর্তিত থাকবে (উইথড্র hold ফ্লো)।
       // অন্য সব ফিল্ড অপরিবর্তিত।
-      allow update: if isAdmin() || (isOwner(uid)
-        && request.resource.data.diff(resource.data).affectedKeys()
+      allow update: if isAdmin() || (isOwner(uid) && (
+        // (ক) ব্যালেন্স ফ্লো: শুধু balance/totalInvested, ব্যালেন্স শুধু কমবে
+        (request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['balance', 'totalInvested'])
         && request.resource.data.balance is number
         && request.resource.data.totalInvested is number
@@ -82,7 +83,14 @@ service cloud.firestore {
         && request.resource.data.balance <= resource.data.balance
         && (request.resource.data.totalInvested == resource.data.totalInvested
             || request.resource.data.totalInvested - resource.data.totalInvested
-               == resource.data.balance - request.resource.data.balance));
+               == resource.data.balance - request.resource.data.balance))
+        // (খ) প্রোফাইল এডিট: শুধু নাম বদল, টাকার কোনো ফিল্ড ছোঁয়া যাবে না
+        || (request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['name'])
+            && request.resource.data.name is string
+            && request.resource.data.name.size() >= 1
+            && request.resource.data.name.size() <= 100)
+      ));
       allow delete: if false;
     }
 
@@ -245,6 +253,27 @@ service cloud.firestore {
       allow read: if isAdmin() || (signedIn()
         && (resource.data.userId == request.auth.uid || resource.data.userId == 'all'));
       allow create, update, delete: if isAdmin();
+    }
+
+    // নোটিফিকেশন পড়ার রেকর্ড: ডকুমেন্ট ID = {uid}_{notificationId}।
+    // ইউজার শুধু নিজের রেকর্ড তৈরি/পড়তে পারবে, এবং শুধু নিজের বা
+    // সবার জন্য পাঠানো নোটিফিকেশনের জন্যই। বদল/মোছা যাবে না।
+    match /readReceipts/{id} {
+      allow get, list: if signedIn() && resource.data.uid == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'notificationId', 'readAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.notificationId is string
+        && request.resource.data.notificationId.size() >= 1
+        && request.resource.data.notificationId.size() <= 128
+        && id == request.auth.uid + '_' + request.resource.data.notificationId
+        && request.resource.data.readAt == request.time
+        && exists(/databases/$(database)/documents/notifications/$(request.resource.data.notificationId))
+        && (get(/databases/$(database)/documents/notifications/$(request.resource.data.notificationId)).data.userId
+              == request.auth.uid
+            || get(/databases/$(database)/documents/notifications/$(request.resource.data.notificationId)).data.userId
+              == 'all');
+      allow update, delete: if false;
     }
   }
 }
