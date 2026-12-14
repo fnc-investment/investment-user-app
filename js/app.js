@@ -117,26 +117,34 @@ function startListeners(uid) {
     renderProfile(); renderDashboard();
   }));
   unsubs.push(db.collection("plans").orderBy("createdAt", "desc").onSnapshot(s => renderPlans(s.docs)));
+  // where + orderBy একসঙ্গে composite index লাগে, যা ডিপ্লয় করা হয়নি;
+  // তাই শুধু where দিয়ে এনে ক্লায়েন্টে তারিখ অনুযায়ী সাজানো হয়।
+  const ts = v => v && v.toMillis ? v.toMillis() : 0;
+  const sorted = docs => docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => ts(b.createdAt) - ts(a.createdAt));
   const watch = (col, key) => unsubs.push(
-    db.collection(col).where("userId", "==", uid).orderBy("createdAt", "desc")
-      .onSnapshot(s => { historyCache[key] = s.docs.map(d => ({ id: d.id, ...d.data() })); renderHistory(); renderDashboard(); },
+    db.collection(col).where("userId", "==", uid)
+      .onSnapshot(s => { historyCache[key] = sorted(s.docs); renderHistory(); renderDashboard(); },
         err => console.warn(col, err.message)));
   watch("deposits", "deposits"); watch("withdrawals", "withdrawals");
-  unsubs.push(db.collection("investments").where("userId", "==", uid).orderBy("createdAt", "desc")
+  unsubs.push(db.collection("investments").where("userId", "==", uid)
     .onSnapshot(s => {
-      myInvestments = s.docs.map(d => ({ id: d.id, ...d.data() }));
+      myInvestments = sorted(s.docs);
       historyCache.investments = myInvestments; renderHistory(); renderDashboard();
-    }));
-  unsubs.push(db.collection("claimRequests").where("userId", "==", uid).orderBy("createdAt", "desc")
-    .onSnapshot(s => { myClaimRequests = s.docs.map(d => ({ id: d.id, ...d.data() })); renderClaimRequests(); },
+    }, err => console.warn("investments", err.message)));
+  unsubs.push(db.collection("claimRequests").where("userId", "==", uid)
+    .onSnapshot(s => { myClaimRequests = sorted(s.docs); renderClaimRequests(); },
       err => console.warn("claimRequests", err.message)));
-  unsubs.push(db.collection("profits").where("userId", "==", uid).orderBy("createdAt", "desc")
-    .onSnapshot(s => { historyCache.profits = s.docs.map(d => ({ id: d.id, ...d.data() })); renderHistory(); }));
-  unsubs.push(db.collection("referrals").where("referrerId", "==", uid).orderBy("createdAt", "desc")
-    .onSnapshot(s => renderReferrals(s.docs)));
+  unsubs.push(db.collection("profits").where("userId", "==", uid)
+    .onSnapshot(s => { historyCache.profits = sorted(s.docs); renderHistory(); },
+      err => console.warn("profits", err.message)));
+  unsubs.push(db.collection("referrals").where("referrerId", "==", uid)
+    .onSnapshot(s => renderReferrals(sorted(s.docs).map(r => ({ data: () => r }))),
+      err => console.warn("referrals", err.message)));
   // নোটিফিকেশন: নিজের + সবার জন্য (userId == "all")
-  unsubs.push(db.collection("notifications").where("userId", "in", [uid, "all"]).orderBy("createdAt", "desc").limit(50)
-    .onSnapshot(s => renderNotices(s.docs)));
+  unsubs.push(db.collection("notifications").where("userId", "in", [uid, "all"])
+    .onSnapshot(s => renderNotices(sorted(s.docs).slice(0, 50).map(n => ({ data: () => n }))),
+      err => { console.warn("notifications", err.message); toast("নোটিফিকেশন লোড হয়নি: " + err.message); }));
 }
 
 function renderProfile() {
@@ -197,11 +205,14 @@ $("claimBtn").onclick = async () => {
       const due = Math.floor(accruedProfit(inv) * 100) / 100;
       if (due <= 0) continue;
       // একই বিনিয়োগের আগের অনুরোধ পেন্ডিং থাকলে নতুন অনুরোধ পাঠানো হবে না
-      const pending = await db.collection("claimRequests")
-        .where("userId", "==", currentUser.uid)
-        .where("investmentId", "==", inv.id)
-        .where("status", "==", "pending").limit(1).get();
-      if (!pending.empty) { skippedPending++; continue; }
+      // composite index ছাড়া চলতে শুধু userId দিয়ে এনে ক্লায়েন্টে মেলানো হয়
+      const mine = await db.collection("claimRequests")
+        .where("userId", "==", currentUser.uid).get();
+      const hasPending = mine.docs.some(d => {
+        const c = d.data();
+        return c.investmentId === inv.id && c.status === "pending";
+      });
+      if (hasPending) { skippedPending++; continue; }
       await db.collection("claimRequests").add({
         userId: currentUser.uid, investmentId: inv.id, planName: inv.planName,
         amount: due, status: "pending",
