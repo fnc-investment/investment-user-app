@@ -41,6 +41,7 @@
       <button data-tab="referral">রেফারেল</button>
       <button data-tab="history">হিস্ট্রি</button>
       <button data-tab="notices">নোটিফিকেশন <span id="noticeCount" class="notice-badge hidden"></span></button>
+      <button data-tab="support">সাপোর্ট</button>
       <button data-tab="profile">প্রোফাইল</button>
     </nav>
 
@@ -52,6 +53,21 @@
         <div class="card stat"><div class="label">সক্রিয় বিনিয়োগ</div><div class="value" id="dActive">0</div></div>
         <div class="card stat"><div class="label">জমা হওয়া লাভ (অনুরোধযোগ্য)</div><div class="value" id="dAccrued">৳0</div></div>
         <div class="card stat"><div class="label">উইথড্র অবস্থা</div><div class="value" id="dWithdraw" style="font-size:16px">—</div></div>
+      </div>
+      <div class="card hidden" id="welcomeCard">
+        <h3>🎁 ওয়েলকাম বোনাস</h3>
+        <p class="muted" id="welcomeText"></p>
+        <button id="welcomeBtn" style="width:100%">ওয়েলকাম বোনাসের অনুরোধ পাঠান</button>
+      </div>
+      <div class="card">
+        <h3>📅 প্রতিদিনের চেক-ইন</h3>
+        <div class="row"><span class="muted">আমার পয়েন্ট (ব্যবহারযোগ্য)</span><b id="pointsAvail">0</b></div>
+        <div class="row"><span class="muted">মোট চেক-ইন · টানা দিন (স্ট্রিক)</span><b id="pointsTotal">0 · 0 দিন</b></div>
+        <button id="checkinBtn" style="width:100%">আজকের চেক-ইন করুন (+১ পয়েন্ট)</button>
+        <p class="muted">১০ পয়েন্ট = ৳10। সর্বনিম্ন ১০ পয়েন্ট হলে রিডিমের অনুরোধ পাঠানো যাবে; অ্যাডমিন যাচাই করে ব্যালেন্সে যোগ করবেন।</p>
+        <label>রিডিমের পয়েন্ট</label><input id="redeemPoints" type="number" min="10" step="1" placeholder="যেমন: 10">
+        <button class="outline" id="redeemBtn" style="width:100%">পয়েন্ট রিডিমের অনুরোধ পাঠান</button>
+        <div id="redeemList"></div>
       </div>
       <button id="claimBtn" style="width:100%">জমা হওয়া লাভের অনুরোধ পাঠান</button>
       <p class="muted">অনুরোধ পাঠালে অ্যাডমিন যাচাই করে লাভ ব্যালেন্সে যোগ করবেন।</p>
@@ -110,6 +126,16 @@
     </div>
 
     <div id="tab-notices" class="hidden"><div class="card"><h3>নোটিফিকেশন</h3><div id="noticeList"></div></div></div>
+
+    <div id="tab-support" class="hidden">
+      <div class="card">
+        <h3>💬 লাইভ সাপোর্ট</h3>
+        <p class="muted">সমস্যা বা প্রশ্ন লিখুন, অ্যাডমিন এখানেই উত্তর দেবেন। পাসওয়ার্ড বা OTP কখনো পাঠাবেন না।</p>
+        <div id="chatList" class="chat-list"><p class="muted">এখনো কোনো মেসেজ নেই।</p></div>
+        <textarea id="chatInput" rows="2" maxlength="1000" placeholder="মেসেজ লিখুন..."></textarea>
+        <button id="chatSendBtn" style="width:100%">পাঠান</button>
+      </div>
+    </div>
 
     <div id="tab-profile" class="hidden">
       <div class="card">
