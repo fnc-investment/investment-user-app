@@ -40,7 +40,7 @@
       <button data-tab="withdraw">উইথড্র</button>
       <button data-tab="referral">রেফারেল</button>
       <button data-tab="history">হিস্ট্রি</button>
-      <button data-tab="notices">নোটিফিকেশন <span id="noticeCount"></span></button>
+      <button data-tab="notices">নোটিফিকেশন <span id="noticeCount" class="notice-badge hidden"></span></button>
       <button data-tab="profile">প্রোফাইল</button>
     </nav>
 
@@ -55,6 +55,7 @@
       </div>
       <button id="claimBtn" style="width:100%">জমা হওয়া লাভের অনুরোধ পাঠান</button>
       <p class="muted">অনুরোধ পাঠালে অ্যাডমিন যাচাই করে লাভ ব্যালেন্সে যোগ করবেন।</p>
+      <div class="card"><h3>আমার সক্রিয় বিনিয়োগ</h3><div id="invList"><p class="muted">কোনো সক্রিয় বিনিয়োগ নেই।</p></div></div>
       <div class="card"><h3>আমার লাভের অনুরোধ</h3><div id="claimReqList"><p class="muted">এখনো কোনো লাভের অনুরোধ পাঠানো হয়নি।</p></div></div>
     </div>
 
@@ -91,8 +92,11 @@
         <div class="value" id="myRefCode" style="font-size:26px;font-weight:700">—</div>
         <p class="muted">আপনার কোড দিয়ে কেউ যোগ দিয়ে ডিপোজিট অনুমোদন পেলে আপনি বোনাস পাবেন (ডিপোজিটের ৫%)।</p>
         <button class="outline" id="copyRefBtn">কোড কপি করুন</button>
+        <button id="shareRefBtn">রেফারেল লিংক শেয়ার করুন</button>
       </div>
-      <div class="card"><h3>রেফারেল আয়ের হিস্ট্রি</h3><div id="refHistory"></div></div>
+      <div class="card"><h3>আমার রেফারেলে যোগ দিয়ে ডিপোজিট করেছেন</h3>
+        <p class="muted">শুধু যাদের ডিপোজিট অনুমোদিত হয়ে বোনাস এসেছে, তারাই এখানে দেখা যাবে।</p>
+        <div id="refHistory"></div></div>
     </div>
 
     <div id="tab-history" class="hidden">
@@ -115,6 +119,20 @@
         <div class="row"><span class="muted">UID</span><b id="pUid" style="word-break:break-all">—</b></div>
         <div class="row"><span class="muted">ব্যালেন্স</span><b id="pBalance">—</b></div>
         <div class="row"><span class="muted">অবস্থা</span><b id="pStatus">—</b></div>
+      </div>
+      <div class="card">
+        <h3>প্রোফাইল এডিট</h3>
+        <label>নাম</label><input id="editName" placeholder="আপনার নাম">
+        <button id="saveNameBtn" style="width:100%">নাম সেভ করুন</button>
+        <p class="muted">মোবাইল নম্বর বদলানো যায় না, নম্বরটাই আপনার লগইন।</p>
+      </div>
+      <div class="card">
+        <h3>পাসওয়ার্ড বদলান</h3>
+        <p class="muted">লগইন অবস্থায় বর্তমান পাসওয়ার্ড দিয়ে নতুন পাসওয়ার্ড সেট করা যাবে। পাসওয়ার্ড একদম ভুলে গেলে ইমেইলে রিসেট লিংক পাঠানো যায় না, অ্যাডমিনের সঙ্গে যোগাযোগ করুন।</p>
+        <label>বর্তমান পাসওয়ার্ড</label><input id="curPass" type="password">
+        <label>নতুন পাসওয়ার্ড</label><input id="newPass" type="password" placeholder="কমপক্ষে ৬ অক্ষর">
+        <label>নতুন পাসওয়ার্ড আবার</label><input id="newPass2" type="password">
+        <button id="changePassBtn" style="width:100%">পাসওয়ার্ড বদলান</button>
       </div>
     </div>
   </section>
