@@ -8,6 +8,9 @@ let currentUser = null, profile = null, isSignup = false, unsubs = [];
 let myInvestments = [], myClaimRequests = [], historyCache = { deposits: [], withdrawals: [], investments: [], profits: [] };
 let activeHist = "deposits";
 let myNotices = [], readNoticeIds = new Set();
+let welcomeSettings = null, welcomeRequest = null;
+let myCheckins = [], myRedeems = [], myMessages = [];
+let planDocs = [], planSeats = {};
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3200); }
 function taka(n) { return "৳" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
@@ -27,7 +30,7 @@ if (localStorage.getItem("theme") === "dark") $("themeBtn").click();
 // ---------- Tabs ----------
 document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => {
   document.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("active", x === b));
-  ["dashboard","plans","deposit","withdraw","referral","history","notices","profile"]
+  ["dashboard","plans","deposit","withdraw","referral","history","notices","support","profile"]
     .forEach(t => $("tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
   if (b.dataset.tab === "notices") markNoticesRead();
   if (b.dataset.tab === "dashboard") renderDashboard();
@@ -126,9 +129,38 @@ function startListeners(uid) {
   unsubs.push(db.collection("users").doc(uid).onSnapshot(doc => {
     profile = doc.data(); if (!profile) return;
     if (profile.status === "blocked") toast("⚠️ আপনার অ্যাকাউন্ট ব্লক করা হয়েছে। অ্যাডমিনের সঙ্গে যোগাযোগ করুন।");
-    renderProfile(); renderDashboard();
+    renderProfile(); renderDashboard(); renderCheckin();
   }));
-  unsubs.push(db.collection("plans").orderBy("createdAt", "desc").onSnapshot(s => renderPlans(s.docs)));
+  unsubs.push(db.collection("plans").orderBy("createdAt", "desc").onSnapshot(s => {
+    planDocs = s.docs; renderPlans();
+  }, err => console.warn("plans", err.message)));
+  // প্ল্যানের সিট কাউন্টার (সব প্ল্যানের, শুধু সংখ্যা)
+  unsubs.push(db.collection("planSeats").onSnapshot(s => {
+    planSeats = {}; s.docs.forEach(d => planSeats[d.id] = d.data().count || 0);
+    renderPlans();
+  }, err => console.warn("planSeats", err.message)));
+  // ওয়েলকাম বোনাস: সেটিংস + নিজের অনুরোধ (ডকুমেন্ট ID = uid)
+  unsubs.push(db.collection("settings").doc("welcomeBonus").onSnapshot(doc => {
+    welcomeSettings = doc.exists ? doc.data() : null; renderWelcome();
+  }, err => console.warn("settings", err.message)));
+  unsubs.push(db.collection("welcomeBonusRequests").doc(uid).onSnapshot(doc => {
+    welcomeRequest = doc.exists ? doc.data() : null; renderWelcome();
+  }, err => console.warn("welcomeBonusRequests", err.message)));
+  // চেক-ইন ও পয়েন্ট রিডিম
+  unsubs.push(db.collection("checkins").where("uid", "==", uid).onSnapshot(s => {
+    myCheckins = s.docs.map(d => d.data()); renderCheckin();
+  }, err => console.warn("checkins", err.message)));
+  unsubs.push(db.collection("pointsRedeemRequests").where("userId", "==", uid).onSnapshot(s => {
+    myRedeems = s.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+    renderCheckin();
+  }, err => console.warn("pointsRedeemRequests", err.message)));
+  // সাপোর্ট চ্যাট: নিজের থ্রেড, ক্লায়েন্টে সাজানো (composite index লাগবে না)
+  unsubs.push(db.collection("messages").where("userId", "==", uid).onSnapshot(s => {
+    myMessages = s.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0));
+    renderChat();
+  }, err => console.warn("messages", err.message)));
   // where + orderBy একসঙ্গে composite index লাগে, যা ডিপ্লয় করা হয়নি;
   // তাই শুধু where দিয়ে এনে ক্লায়েন্টে তারিখ অনুযায়ী সাজানো হয়।
   const ts = v => v && v.toMillis ? v.toMillis() : 0;
@@ -338,16 +370,22 @@ $("claimBtn").onclick = async () => {
 };
 
 // ---------- Plans & invest ----------
-function renderPlans(docs) {
+function renderPlans() {
   const periodBn = { daily: "প্রতিদিন", weekly: "প্রতি সপ্তাহে", monthly: "প্রতি মাসে" };
-  $("planList").innerHTML = docs.length ? docs.map(d => {
+  $("planList").innerHTML = planDocs.length ? planDocs.map(d => {
     const p = d.data();
+    const limit = Number(p.seatLimit || 0), taken = planSeats[d.id] || 0;
+    const full = limit > 0 && taken >= limit;
+    const seatText = limit > 0
+      ? `<br>সিট: ${taken}/${limit} ভর্তি · ${full ? "<b>সিট শেষ</b>" : `আর ${limit - taken}টি বাকি`}`
+      : `<br>সিট: ${taken}টি বিনিয়োগ হয়েছে · সীমাহীন`;
     return `<div class="card">
       <div class="row"><b>${esc(p.name)}</b><span class="badge ${p.status === "active" ? "active" : "off"}">${p.status === "active" ? "চালু" : "বন্ধ"}</span></div>
       <p class="muted">লাভের হার: ${p.profitPercent}% (${periodBn[p.profitPeriod] || p.profitPeriod}) · মেয়াদ: ${p.durationDays} দিন<br>
-      সর্বনিম্ন ${taka(p.minAmount)} · সর্বোচ্চ ${taka(p.maxAmount)}</p>
-      ${p.status === "active" ? `<input type="number" id="amt-${d.id}" placeholder="বিনিয়োগের পরিমাণ (টাকা)">
+      সর্বনিম্ন ${taka(p.minAmount)} · সর্বোচ্চ ${taka(p.maxAmount)}${seatText}</p>
+      ${p.status === "active" && !full ? `<input type="number" id="amt-${d.id}" placeholder="বিনিয়োগের পরিমাণ (টাকা)">
       <button style="width:100%" onclick="invest('${d.id}')">বিনিয়োগ করুন</button>` : ""}
+      ${p.status === "active" && full ? `<button style="width:100%" disabled>সিট শেষ হয়ে গেছে</button>` : ""}
     </div>`;
   }).join("") : `<div class="card muted">এখনো কোনো প্ল্যান নেই।</div>`;
 }
@@ -360,14 +398,21 @@ window.invest = async planId => {
     await db.runTransaction(async tx => {
       const planRef = db.collection("plans").doc(planId);
       const userRef = db.collection("users").doc(currentUser.uid);
-      const [planDoc, userDoc] = await Promise.all([tx.get(planRef), tx.get(userRef)]);
+      const seatRef = db.collection("planSeats").doc(planId);
+      const [planDoc, userDoc, seatDoc] = await Promise.all([tx.get(planRef), tx.get(userRef), tx.get(seatRef)]);
       const plan = planDoc.data(), user = userDoc.data();
       if (!plan || plan.status !== "active") throw new Error("প্ল্যানটি এখন চালু নেই।");
       if (amount < plan.minAmount || amount > plan.maxAmount)
         throw new Error(`পরিমাণ ${taka(plan.minAmount)} থেকে ${taka(plan.maxAmount)}-এর মধ্যে হতে হবে।`);
       if ((user.balance || 0) < amount) throw new Error("ব্যালেন্স পর্যাপ্ত নয়। আগে ডিপোজিট করুন।");
+      // সিট কাউন্টার একই transaction-এ ১ বাড়ে; rules-ও এটা বাধ্যতামূলক করে
+      const taken = seatDoc.exists ? (seatDoc.data().count || 0) : 0;
+      if (Number(plan.seatLimit || 0) > 0 && taken >= plan.seatLimit)
+        throw new Error("এই প্ল্যানের সিট শেষ হয়ে গেছে।");
+      const invRef = db.collection("investments").doc();
+      tx.set(seatRef, { count: taken + 1, investmentId: invRef.id });
       tx.update(userRef, { balance: user.balance - amount, totalInvested: (user.totalInvested || 0) + amount });
-      tx.set(db.collection("investments").doc(), {
+      tx.set(invRef, {
         userId: currentUser.uid, planId, planName: plan.name, amount,
         profitPercent: plan.profitPercent, profitPeriod: plan.profitPeriod, durationDays: plan.durationDays,
         claimedAmount: 0, status: "active",
@@ -499,3 +544,123 @@ function renderHistory() {
     return `<div class="row"><span>${main}<br><span class="muted">${sub}</span></span>${i.status ? statusBadge(i.status) : ""}</div>`;
   }).join("") : `<p class="muted">কোনো রেকর্ড নেই।</p>`;
 }
+
+// ---------- Welcome bonus (অনুরোধ → অ্যাডমিন approve → ব্যালেন্স) ----------
+function renderWelcome() {
+  const card = $("welcomeCard"); if (!card) return;
+  const enabled = welcomeSettings && welcomeSettings.enabled && Number(welcomeSettings.amount) > 0;
+  if (!enabled && !welcomeRequest) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  if (welcomeRequest) {
+    const st = { pending: "অনুরোধ পাঠানো হয়েছে, অ্যাডমিন যাচাই করছেন।",
+      approved: "✅ বোনাস আপনার ব্যালেন্সে যোগ হয়েছে।",
+      rejected: "বোনাসের অনুরোধ প্রত্যাখ্যান করা হয়েছে।" }[welcomeRequest.status] || welcomeRequest.status;
+    $("welcomeText").textContent = `${taka(welcomeRequest.amount)} ওয়েলকাম বোনাস — ${st}`;
+    $("welcomeBtn").classList.add("hidden");
+  } else {
+    $("welcomeText").textContent = `নতুন ইউজারদের জন্য ${taka(welcomeSettings.amount)} ওয়েলকাম বোনাস। অনুরোধ পাঠালে অ্যাডমিন যাচাই করে ব্যালেন্সে যোগ করবেন। জীবনে একবারই পাওয়া যাবে।`;
+    $("welcomeBtn").classList.remove("hidden");
+  }
+}
+$("welcomeBtn").onclick = async () => {
+  if (!currentUser || !welcomeSettings) return;
+  if (profile && profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় বোনাসের অনুরোধ পাঠানো যাবে না।");
+  $("welcomeBtn").disabled = true;
+  try {
+    // ডকুমেন্ট ID = uid, তাই একবারের বেশি অনুরোধ তৈরি হবে না (rules-ও আটকায়)
+    await db.collection("welcomeBonusRequests").doc(currentUser.uid).set({
+      userId: currentUser.uid, userPhone: profile.phone,
+      amount: Number(welcomeSettings.amount), status: "pending",
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    toast("✅ ওয়েলকাম বোনাসের অনুরোধ পাঠানো হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { $("welcomeBtn").disabled = false; }
+};
+
+// ---------- Daily check-in points + redeem ----------
+// তারিখ Asia/Dhaka অনুযায়ী (YYYY-MM-DD); ডকুমেন্ট ID-তে তারিখ থাকায়
+// দিনে একবারের বেশি চেক-ইন হবে না।
+function dhakaDate(offsetDays = 0) {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(d);
+}
+// বৈধ চেক-ইন: date ফিল্ড সার্ভারের createdAt-এর ঢাকা-তারিখের সঙ্গে মিলতে
+// হবে। ঘড়ি এগিয়ে ভবিষ্যতের তারিখে আগাম চেক-ইন করলে সেটা গোনা হবে না।
+function validCheckins() {
+  return myCheckins.filter(c => c.createdAt && c.createdAt.toDate &&
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(c.createdAt.toDate()) === c.date);
+}
+function availablePoints() {
+  return Math.max(0, validCheckins().length - Number((profile && profile.redeemedPoints) || 0));
+}
+function renderCheckin() {
+  if (!$("pointsAvail")) return;
+  const valid = validCheckins();
+  const dates = new Set(valid.map(c => c.date));
+  let streak = 0;
+  for (let i = dates.has(dhakaDate(0)) ? 0 : 1; dates.has(dhakaDate(-i)); i++) streak++;
+  $("pointsAvail").textContent = availablePoints();
+  $("pointsTotal").textContent = `${valid.length} · ${streak} দিন`;
+  const doneToday = dates.has(dhakaDate(0));
+  $("checkinBtn").disabled = doneToday;
+  $("checkinBtn").textContent = doneToday ? "✅ আজকের চেক-ইন হয়ে গেছে" : "আজকের চেক-ইন করুন (+১ পয়েন্ট)";
+  const badge = s => `<span class="badge ${s}">${{ pending: "পেন্ডিং", approved: "অনুমোদিত", rejected: "প্রত্যাখ্যাত" }[s] || s}</span>`;
+  $("redeemList").innerHTML = myRedeems.length ? myRedeems.slice(0, 5).map(r =>
+    `<div class="row"><span>${r.points} পয়েন্ট = ${taka(r.points)}<br><span class="muted">${fmtDate(r.createdAt)}</span></span>${badge(r.status)}</div>`
+  ).join("") : "";
+}
+$("checkinBtn").onclick = async () => {
+  if (!currentUser) return;
+  if (profile && profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় চেক-ইন করা যাবে না।");
+  $("checkinBtn").disabled = true;
+  try {
+    const date = dhakaDate(0);
+    await db.collection("checkins").doc(currentUser.uid + "_" + date).set({
+      uid: currentUser.uid, date,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    toast("✅ চেক-ইন হয়েছে, +১ পয়েন্ট।");
+  } catch (e) { toast("সমস্যা: " + e.message); renderCheckin(); }
+};
+$("redeemBtn").onclick = async () => {
+  const points = Math.floor(Number($("redeemPoints").value));
+  if (!points || points < 10) return toast("সর্বনিম্ন ১০ পয়েন্ট রিডিম করা যাবে।");
+  if (points > availablePoints()) return toast(`আপনার ব্যবহারযোগ্য পয়েন্ট ${availablePoints()}টি।`);
+  if (myRedeems.some(r => r.status === "pending"))
+    return toast("আগের রিডিম অনুরোধ এখনো পেন্ডিং আছে।");
+  if (profile && profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় রিডিম করা যাবে না।");
+  $("redeemBtn").disabled = true;
+  try {
+    await db.collection("pointsRedeemRequests").add({
+      userId: currentUser.uid, userPhone: profile.phone, points, status: "pending",
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    $("redeemPoints").value = "";
+    toast("✅ রিডিম অনুরোধ পাঠানো হয়েছে। অ্যাডমিন যাচাই করে ব্যালেন্সে যোগ করবেন।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { $("redeemBtn").disabled = false; }
+};
+
+// ---------- Live support chat ----------
+function renderChat() {
+  const el = $("chatList"); if (!el) return;
+  el.innerHTML = myMessages.length ? myMessages.map(m =>
+    `<div class="chat-msg ${m.sender === "user" ? "me" : "them"}">${esc(m.text)}<span class="chat-time">${m.sender === "admin" ? "অ্যাডমিন · " : ""}${fmtDate(m.createdAt)}</span></div>`
+  ).join("") : `<p class="muted">এখনো কোনো মেসেজ নেই।</p>`;
+  el.scrollTop = el.scrollHeight;
+}
+$("chatSendBtn").onclick = async () => {
+  const text = $("chatInput").value.trim();
+  if (!text) return toast("মেসেজ লিখুন।");
+  if (profile && profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় মেসেজ পাঠানো যাবে না।");
+  $("chatSendBtn").disabled = true;
+  try {
+    await db.collection("messages").add({
+      userId: currentUser.uid, userPhone: profile.phone, sender: "user", text,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    $("chatInput").value = "";
+  } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { $("chatSendBtn").disabled = false; }
+};
