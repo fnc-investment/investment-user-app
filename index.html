@@ -79,14 +79,52 @@
 
     <div id="tab-deposit" class="hidden">
       <div class="card">
-        <h3>ডিপোজিট অনুরোধ</h3>
-        <p class="muted">আগে নিচের নম্বরে Send Money করুন, তারপর TrxID দিয়ে অনুরোধ পাঠান। অ্যাডমিন যাচাই করে অনুমোদন দিলে ব্যালেন্স যোগ হবে।</p>
-        <p class="muted" id="payNumbers">পেমেন্ট নম্বর অ্যাডমিনের কাছ থেকে জেনে নিন।</p>
-        <label>পরিমাণ (টাকা)</label><input id="depAmount" type="number" min="1">
-        <label>পদ্ধতি</label>
-        <select id="depMethod"><option>bKash</option><option>Nagad</option><option>Rocket</option></select>
-        <label>Transaction ID (TrxID)</label><input id="depTrx" placeholder="যেমন: 9HX7K2LMNP">
-        <button id="depBtn" style="width:100%">ডিপোজিট অনুরোধ পাঠান</button>
+        <h3>বিকাশে ডিপোজিট</h3>
+        <p class="muted">ডিপোজিট শুধু বিকাশে (bKash) করা যাবে। ধাপে ধাপে করুন: পরিমাণ দিন, বিকাশ নম্বরে Send Money করুন, তারপর Transaction ID দিয়ে সাবমিট করুন। অ্যাডমিন যাচাই করে অনুমোদন দিলে ব্যালেন্স যোগ হবে।</p>
+        <div class="dep-steps" id="depSteps">
+          <span data-step="1" class="active">১. পরিমাণ</span>
+          <span data-step="2">২. বিকাশ নম্বর</span>
+          <span data-step="3">৩. TrxID</span>
+        </div>
+
+        <div id="depStep1">
+          <label>ডিপোজিটের পরিমাণ (টাকা)</label>
+          <input id="depAmount" type="number" min="1" max="10000000" inputmode="numeric" placeholder="যেমন: 500">
+          <div class="chips" id="depChips">
+            <button type="button" class="outline small" data-amount="100">৳100</button>
+            <button type="button" class="outline small" data-amount="200">৳200</button>
+            <button type="button" class="outline small" data-amount="500">৳500</button>
+            <button type="button" class="outline small" data-amount="1000">৳1,000</button>
+            <button type="button" class="outline small" data-amount="3000">৳3,000</button>
+            <button type="button" class="outline small" data-amount="5000">৳5,000</button>
+            <button type="button" class="outline small" data-amount="10000">৳10,000</button>
+          </div>
+          <p class="muted">সর্বনিম্ন ৳1, সর্বোচ্চ ৳1,00,00,000।</p>
+          <button id="depNext1" style="width:100%">পরের ধাপ: বিকাশ নম্বর দেখুন</button>
+        </div>
+
+        <div id="depStep2" class="hidden">
+          <p>আপনার ডিপোজিটের পরিমাণ: <b id="depAmountShow">—</b></p>
+          <div id="depNumberBox">
+            <p class="muted">নিচের বিকাশ নম্বরে ঠিক এই পরিমাণ Send Money করুন:</p>
+            <div class="dep-number"><b id="depBkashNumber">—</b>
+              <button type="button" class="outline small" id="depCopyBtn">নম্বর কপি করুন</button></div>
+            <p class="muted" id="depInstructions"></p>
+            <p class="error">⚠️ পরিমাণ বদলে কম/বেশি পাঠালে টাকা ব্যালেন্সে যোগ হবে না। ঠিক <b id="depAmountWarn">—</b> পাঠান।</p>
+          </div>
+          <p class="error hidden" id="depNoNumber">অ্যাডমিন এখনো বিকাশ নম্বর সেট করেননি। নম্বর সেট হলে এখানে দেখা যাবে; ততক্ষণ ডিপোজিট সাবমিট করা যাবে না।</p>
+          <button class="outline" id="depBack2" style="width:100%;margin-bottom:8px">← পেছনে: পরিমাণ বদলান</button>
+          <button id="depNext2" style="width:100%">Send Money করেছি, পরের ধাপ</button>
+        </div>
+
+        <div id="depStep3" class="hidden">
+          <p>পরিমাণ: <b id="depAmountShow3">—</b> · বিকাশ নম্বর: <b id="depNumberShow3">—</b></p>
+          <label>Transaction ID (TrxID)</label>
+          <input id="depTrx" placeholder="যেমন: 9HX7K2LMNP" autocomplete="off">
+          <p class="muted">Send Money-এর পর বিকাশের মেসেজে পাওয়া Transaction ID-টা হুবহু বসান। ভুল TrxID দিলে অনুমোদন হবে না।</p>
+          <button class="outline" id="depBack3" style="width:100%;margin-bottom:8px">← পেছনে: বিকাশ নম্বর</button>
+          <button id="depBtn" style="width:100%">ডিপোজিট সাবমিট করুন</button>
+        </div>
       </div>
     </div>
 
