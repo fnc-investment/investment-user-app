@@ -22,3 +22,8 @@ nav.tabs button.active{background:var(--brand);color:#fff;border-color:var(--bra
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#17202b;color:#fff;padding:12px 20px;border-radius:12px;opacity:0;pointer-events:none;transition:opacity .25s;z-index:50;max-width:90vw;text-align:center}
 #toast.show{opacity:1}.error{color:var(--danger);font-size:14px;min-height:18px}
 @media(max-width:600px){.stat .value{font-size:20px}header h1{font-size:16px}}
+.progress{height:8px;background:var(--border);border-radius:999px;overflow:hidden;margin:8px 0}
+.progress>div{height:100%;background:linear-gradient(90deg,var(--brand),var(--brand2));border-radius:999px}
+.notice-badge{display:inline-block;min-width:20px;padding:1px 6px;border-radius:999px;background:var(--danger);color:#fff;font-size:12px;font-weight:700;text-align:center}
+.read{opacity:.55}
+.inv-graph{width:100%;height:auto;display:block;margin-top:6px}
