@@ -35,3 +35,8 @@ nav.tabs button.active{background:var(--brand);color:#fff;border-color:var(--bra
 .dep-steps{display:flex;gap:8px;margin:12px 0}.dep-steps span{flex:1;text-align:center;padding:8px 4px;border:1px solid var(--border);border-radius:999px;font-size:13px;color:var(--muted);background:var(--bg)}.dep-steps span.active{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:700}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 10px}
 .dep-number{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px;border:2px dashed var(--brand);border-radius:12px;margin:8px 0}.dep-number b{font-size:24px;letter-spacing:1px;word-break:break-all}
+
+.row{flex-wrap:wrap}.row>span{min-width:0;overflow-wrap:anywhere}
+button.small{margin:2px}
+.stat .value{overflow-wrap:anywhere}
+@media(max-width:600px){.wrap{padding:10px}.card{padding:13px}.dep-number{flex-wrap:wrap}.dep-number b{font-size:20px}.chat-msg{max-width:92%}}
