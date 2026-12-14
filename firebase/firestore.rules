@@ -54,6 +54,10 @@ service cloud.firestore {
            == planId
         && getAfter(/databases/$(database)/documents/investments/$(request.resource.data.investmentId)).data.userId
            == request.auth.uid
+        // বিনিয়োগটা এই transaction-এই তৈরি হতে হবে: পুরনো নিজের
+        // বিনিয়োগের ID ধরে ব্যালেন্স পুড়িয়ে সিট ভরাট করা যাবে না
+        && getAfter(/databases/$(database)/documents/investments/$(request.resource.data.investmentId)).data.createdAt
+           == request.time
         && userDocAfter(request.auth.uid).totalInvested
              - userDoc(request.auth.uid).totalInvested
            == userDoc(request.auth.uid).balance
@@ -127,7 +131,11 @@ service cloud.firestore {
       allow create: if signedIn()
         && code.matches('INV-[A-Z0-9]{6}')
         && request.resource.data.keys().hasOnly(['uid'])
-        && request.resource.data.uid == request.auth.uid;
+        && request.resource.data.uid == request.auth.uid
+        // কোডটা নিজের প্রোফাইলের referralCode হতে হবে (সাইনআপে প্রোফাইল
+        // একই transaction-এ তৈরি হয়) — অন্যের জন্য কোড দখল/স্কোয়াট নয়
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.referralCode
+           == code;
       allow list, update, delete: if false;
     }
 
@@ -135,11 +143,21 @@ service cloud.firestore {
     match /trxIds/{trxId} {
       allow get: if signedIn();
       allow create: if notBlockedOrAdmin()
-        && trxId.size() >= 6 && trxId.size() <= 64
-        && request.resource.data.keys().hasOnly(['userId', 'createdAt'])
+        && trxId.matches('[A-Za-z0-9-]{6,64}')
+        && request.resource.data.keys().hasOnly(['userId', 'depositId', 'createdAt'])
         && request.resource.data.userId == request.auth.uid
-        && request.resource.data.createdAt == request.time;
-      allow list, update, delete: if false;
+        && request.resource.data.depositId is string
+        && request.resource.data.createdAt == request.time
+        // একই transaction-এ এই TrxID-এর নিজের ডিপোজিট তৈরি হতে হবে:
+        // আলাদা করে অন্যের TrxID পুড়িয়ে দেওয়া যাবে না
+        && getAfter(/databases/$(database)/documents/deposits/$(request.resource.data.depositId)).data.trxId
+           == trxId
+        && getAfter(/databases/$(database)/documents/deposits/$(request.resource.data.depositId)).data.userId
+           == request.auth.uid;
+      allow list, update: if false;
+      // ডিপোজিট reject হলে অ্যাডমিন TrxID মুক্ত করে দিতে পারবেন,
+      // যাতে সঠিক ইউজার আবার সাবমিট করতে পারে (approve হলে রেকর্ড থাকে)
+      allow delete: if isAdmin();
     }
 
     match /plans/{planId} {
@@ -202,8 +220,7 @@ service cloud.firestore {
         && request.resource.data.amount <= 10000000
         && request.resource.data.method == 'bKash'
         && request.resource.data.trxId is string
-        && request.resource.data.trxId.size() >= 6
-        && request.resource.data.trxId.size() <= 64
+        && request.resource.data.trxId.matches('[A-Za-z0-9-]{6,64}')
         && request.resource.data.createdAt == request.time
         && !exists(/databases/$(database)/documents/trxIds/$(request.resource.data.trxId))
         && getAfter(/databases/$(database)/documents/trxIds/$(request.resource.data.trxId)).data.userId
