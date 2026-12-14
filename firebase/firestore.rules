@@ -1,9 +1,18 @@
 rules_version = '2';
-// Investment System — Firestore Security Rules
-// নীতি: ইউজার শুধু নিজের ডেটা দেখতে/তৈরি করতে পারবে।
-// অ্যাডমিন = admins/{uid} ডকুমেন্ট আছে এমন ইউজার।
-// সতর্কতা: ব্যালেন্সের হিসাব ক্লায়েন্ট-সাইডে হয় বলে rules দিয়ে সব
-// জালিয়াতি ঠেকানো যায় না — প্রোডাকশনে Cloud Functions ব্যবহার করুন (README দেখুন)।
+// Investment System — Firestore Security Rules, পথ A চূড়ান্ত (2026-12-15)
+// অবস্থা: লোকালি চূড়ান্ত করা হয়েছে, লাইভ Firebase-এ এখনো publish করা হয়নি।
+// publish-এর আগে TEST_REPORT_PATH_A.md দেখুন (emulator পরীক্ষা বাকি)।
+//
+// মূল নীতি (ফ্রি Spark প্ল্যান):
+// - ইউজার নিজের ব্যালেন্স বাড়াতে পারবে না, শুধু কমাতে পারবে।
+// - বিনিয়োগ/উইথড্র তৈরি হলে একই transaction-এ ব্যালেন্স ঠিক ততটাই
+//   কমেছে কিনা getAfter() দিয়ে মেলানো হয়।
+// - লাভ সরাসরি ব্যালেন্সে যাবে না; claimRequests-এ অনুরোধ যাবে,
+//   অ্যাডমিন approve করলেই ব্যালেন্স/totalProfit বাড়বে ও profits রেকর্ড হবে।
+// - ব্যালেন্স বাড়ানোর সব কাজ (ডিপোজিট approve, রেফারেল বোনাস, লাভ
+//   approve, উইথড্র reject-এ ফেরত, ম্যানুয়াল সমন্বয়) শুধু অ্যাডমিনের।
+// - একই TrxID দিয়ে দ্বিতীয় ডিপোজিট হবে না: trxIds রেকর্ডটি একই
+//   transaction-এ নতুন তৈরি হতে হবে (আগে থেকে থাকলে ডিপোজিট বাতিল)।
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -13,9 +22,21 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function userDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+    function userDocAfter(uid) {
+      return getAfter(/databases/$(database)/documents/users/$(uid)).data;
+    }
+    // ব্লক করা ইউজার সরাসরি API দিয়েও নতুন অনুরোধ/বিনিয়োগ বানাতে পারবে না।
+    // অ্যাডমিনের নিজের কাজে এই চেক বাধা দেবে না (বাকি শর্ত তবু প্রযোজ্য)।
+    function notBlockedOrAdmin() {
+      return isAdmin() || (signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc(request.auth.uid).status != 'blocked');
+    }
+    function validMethod(m) { return m in ['bKash', 'Nagad', 'Rocket']; }
 
-    // অ্যাডমিন তালিকা: শুধু নিজেরটা পড়া যায় (অ্যাডমিন কিনা যাচাইয়ে),
-    // তৈরি/মোছা শুধু Firebase Console থেকে (ক্লায়েন্ট থেকে কখনোই নয়)।
     match /admins/{uid} {
       allow get: if isOwner(uid) || isAdmin();
       allow list, create, update, delete: if false;
@@ -24,82 +45,195 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if isOwner(uid) || isAdmin();
       allow list: if isAdmin();
-      // সাইনআপ: নিজের ডকুমেন্ট, ব্যালেন্স 0 থেকে শুরু বাধ্যতামূলক
+      // সাইনআপ: নিজের ডকুমেন্ট, ব্যালেন্স 0 থেকে শুরু, ফোন নম্বর লগইন
+      // ইমেইলের (<phone>@investment.local) সঙ্গে মিলতে হবে, বাড়তি
+      // ফিল্ড চলবে না, referredBy থাকলে সত্যিকারের অন্য ইউজার হতে হবে।
       allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(
+             ['name', 'phone', 'balance', 'totalInvested', 'totalProfit',
+              'referralCode', 'referredBy', 'status', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.phone is string
+        && request.auth.token.email
+           == request.resource.data.phone + '@investment.local'
         && request.resource.data.balance == 0
         && request.resource.data.totalInvested == 0
         && request.resource.data.totalProfit == 0
-        && request.resource.data.status == 'active';
-      // ইউজার নিজের ব্যালেন্স আপডেট করতে পারে (বিনিয়োগ/hold/ক্লেইম ফ্লো),
-      // কিন্তু status, referralCode, referredBy, phone বদলাতে পারে না,
-      // ব্যালেন্স ঋণাত্মক হতে পারে না।
+        && request.resource.data.referralCode is string
+        && request.resource.data.referralCode.matches('INV-[A-Z0-9]{6}')
+        && (request.resource.data.referredBy == null
+            || (request.resource.data.referredBy is string
+                && request.resource.data.referredBy != uid
+                && exists(/databases/$(database)/documents/users/$(request.resource.data.referredBy))))
+        && request.resource.data.status == 'active'
+        && request.resource.data.createdAt == request.time;
+      // মালিক: ব্যালেন্স শুধু কমতে পারবে; totalProfit বদলাবে না;
+      // totalInvested বাড়লে ঠিক ব্যালেন্স কমার পরিমাণেই বাড়তে হবে
+      // (বিনিয়োগ ফ্লো), নইলে অপরিবর্তিত থাকবে (উইথড্র hold ফ্লো)।
+      // অন্য সব ফিল্ড অপরিবর্তিত।
       allow update: if isAdmin() || (isOwner(uid)
-        && request.resource.data.status == resource.data.status
-        && request.resource.data.referralCode == resource.data.referralCode
-        && request.resource.data.referredBy == resource.data.referredBy
-        && request.resource.data.phone == resource.data.phone
-        && request.resource.data.balance >= 0);
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['balance', 'totalInvested'])
+        && request.resource.data.balance is number
+        && request.resource.data.totalInvested is number
+        && request.resource.data.balance >= 0
+        && request.resource.data.balance <= resource.data.balance
+        && (request.resource.data.totalInvested == resource.data.totalInvested
+            || request.resource.data.totalInvested - resource.data.totalInvested
+               == resource.data.balance - request.resource.data.balance));
       allow delete: if false;
     }
 
-    // রেফারেল কোড → UID (সাইনআপের সময় রেফারার খুঁজতে)
+    // রেফারেল কোড → UID (সাইনআপের সময় রেফারার খুঁজতে)।
+    // create-only: অন্যের কোড দখল/বদলানো যাবে না।
     match /referralCodes/{code} {
       allow get: if signedIn();
-      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow create: if signedIn()
+        && code.matches('INV-[A-Z0-9]{6}')
+        && request.resource.data.keys().hasOnly(['uid'])
+        && request.resource.data.uid == request.auth.uid;
       allow list, update, delete: if false;
     }
 
-    // ব্যবহৃত TrxID (ডুপ্লিকেট ডিপোজিট ঠেকাতে)
+    // ব্যবহৃত TrxID (ডুপ্লিকেট ডিপোজিট ঠেকাতে)। create-only।
     match /trxIds/{trxId} {
       allow get: if signedIn();
-      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow create: if notBlockedOrAdmin()
+        && trxId.size() >= 6 && trxId.size() <= 64
+        && request.resource.data.keys().hasOnly(['userId', 'createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.createdAt == request.time;
       allow list, update, delete: if false;
     }
 
     match /plans/{planId} {
       allow read: if signedIn();
-      allow create, update, delete: if isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.profitPercent is number
+        && request.resource.data.profitPercent >= 0
+        && request.resource.data.profitPercent <= 1000
+        && request.resource.data.profitPeriod in ['daily', 'weekly', 'monthly']
+        && request.resource.data.minAmount is number
+        && request.resource.data.minAmount > 0
+        && request.resource.data.maxAmount is number
+        && request.resource.data.maxAmount >= request.resource.data.minAmount
+        && request.resource.data.durationDays is number
+        && request.resource.data.durationDays >= 1
+        && request.resource.data.durationDays <= 3650
+        && request.resource.data.status in ['active', 'off'];
+      allow delete: if isAdmin();
     }
 
     match /deposits/{id} {
       allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
-      allow create: if signedIn()
+      // trxIds রেকর্ড একই transaction-এ নতুন তৈরি হতে হবে: আগে থেকে
+      // থাকলে (একই TrxID-এর দ্বিতীয় ডিপোজিট) বাতিল। এতে এক TrxID
+      // দিয়ে দুটি pending ডিপোজিট বানিয়ে ডাবল ক্রেডিট নেওয়া যাবে না।
+      allow create: if notBlockedOrAdmin()
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'userPhone', 'amount', 'method', 'trxId', 'status', 'createdAt'])
         && request.resource.data.userId == request.auth.uid
+        && request.resource.data.userPhone == userDoc(request.auth.uid).phone
         && request.resource.data.status == 'pending'
-        && request.resource.data.amount > 0;
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.amount <= 10000000
+        && validMethod(request.resource.data.method)
+        && request.resource.data.trxId is string
+        && request.resource.data.trxId.size() >= 6
+        && request.resource.data.trxId.size() <= 64
+        && request.resource.data.createdAt == request.time
+        && !exists(/databases/$(database)/documents/trxIds/$(request.resource.data.trxId))
+        && getAfter(/databases/$(database)/documents/trxIds/$(request.resource.data.trxId)).data.userId
+           == request.auth.uid;
       allow update, delete: if isAdmin();
     }
 
     match /withdrawals/{id} {
       allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
-      allow create: if signedIn()
+      // অনুরোধের সঙ্গে একই transaction-এ ব্যালেন্স ঠিক amount কমতে হবে
+      // (hold)। hold ছাড়া ভুয়া অনুরোধ বানানো যাবে না, তাই reject-এ
+      // ফেরত বা approve-এ পেমেন্ট দুটোই নিরাপদ থাকে।
+      allow create: if notBlockedOrAdmin()
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'userPhone', 'amount', 'method', 'accountNumber', 'status', 'createdAt'])
         && request.resource.data.userId == request.auth.uid
+        && request.resource.data.userPhone == userDoc(request.auth.uid).phone
         && request.resource.data.status == 'pending'
-        && request.resource.data.amount >= 100;
+        && request.resource.data.amount is number
+        && request.resource.data.amount >= 100
+        && request.resource.data.amount <= 10000000
+        && validMethod(request.resource.data.method)
+        && request.resource.data.accountNumber is string
+        && request.resource.data.accountNumber.matches('01[0-9]{9}')
+        && request.resource.data.createdAt == request.time
+        && userDocAfter(request.auth.uid).balance
+           == userDoc(request.auth.uid).balance - request.resource.data.amount;
       allow update, delete: if isAdmin();
     }
 
     match /investments/{id} {
       allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
-      allow create: if signedIn()
+      // প্ল্যানের সঙ্গে সব শর্ত মিলতে হবে এবং একই transaction-এ
+      // ব্যালেন্স থেকে amount কেটে totalInvested-এ যোগ হতে হবে।
+      allow create: if notBlockedOrAdmin()
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'planId', 'planName', 'amount', 'profitPercent',
+              'profitPeriod', 'durationDays', 'claimedAmount', 'status',
+              'startDate', 'createdAt'])
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.status == 'active'
         && request.resource.data.claimedAmount == 0
-        && request.resource.data.amount > 0;
-      // ইউজার শুধু লাভ ক্লেইমের ফিল্ড বদলাতে পারে
-      allow update: if isAdmin() || (signedIn()
-        && resource.data.userId == request.auth.uid
-        && request.resource.data.userId == resource.data.userId
-        && request.resource.data.amount == resource.data.amount
-        && request.resource.data.profitPercent == resource.data.profitPercent
-        && request.resource.data.claimedAmount >= resource.data.claimedAmount);
+        && request.resource.data.amount is number
+        && request.resource.data.startDate == request.time
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/plans/$(request.resource.data.planId))
+        && get(/databases/$(database)/documents/plans/$(request.resource.data.planId)).data.status == 'active'
+        && request.resource.data.amount >= get(/databases/$(database)/documents/plans/$(request.resource.data.planId)).data.minAmount
+        && request.resource.data.amount <= get(/databases/$(database)/documents/plans/$(request.resource.data.planId)).data.maxAmount
+        && request.resource.data.planName == get(/databases/$(database)/documents/plans/$(request.resource.data.planId)).data.name
+        && request.resource.data.profitPercent == get(/databases/$(database)/documents/plans/$(request.resource.data.planId)).data.profitPercent
+        && request.resource.data.profitPeriod == get(/databases/$(database)/documents/plans/$(request.resource.data.planId)).data.profitPeriod
+        && request.resource.data.durationDays == get(/databases/$(database)/documents/plans/$(request.resource.data.planId)).data.durationDays
+        && userDocAfter(request.auth.uid).balance
+           == userDoc(request.auth.uid).balance - request.resource.data.amount
+        && userDocAfter(request.auth.uid).totalInvested
+           == userDoc(request.auth.uid).totalInvested + request.resource.data.amount;
+      // claimedAmount/status শুধু অ্যাডমিন বদলাবে (লাভ approve-এর সময়)।
+      allow update: if isAdmin();
       allow delete: if false;
+    }
+
+    // লাভের অনুরোধ: ইউজার অনুরোধ পাঠায়, অ্যাডমিন হিসাব মিলিয়ে approve করে।
+    // পরিমাণের ঊর্ধ্বসীমা অ্যাডমিন approve-এর সময় জমা লাভ দিয়ে যাচাই হয়;
+    // একাধিক pending অনুরোধ থাকলেও মোট approve জমা লাভ ছাড়াতে পারে না,
+    // কারণ প্রতি approve-এ claimedAmount বেড়ে জমা লাভ কমে যায়।
+    match /claimRequests/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create: if notBlockedOrAdmin()
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'investmentId', 'planName', 'amount', 'status', 'createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.amount <= 10000000
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/investments/$(request.resource.data.investmentId))
+        && get(/databases/$(database)/documents/investments/$(request.resource.data.investmentId)).data.userId
+           == request.auth.uid
+        && request.resource.data.planName
+           == get(/databases/$(database)/documents/investments/$(request.resource.data.investmentId)).data.planName;
+      allow update, delete: if isAdmin();
     }
 
     match /profits/{id} {
       allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
-      allow create: if isAdmin() || (signedIn() && request.resource.data.userId == request.auth.uid);
-      allow update, delete: if false;
+      allow create, update, delete: if isAdmin();
     }
 
     match /referrals/{id} {
