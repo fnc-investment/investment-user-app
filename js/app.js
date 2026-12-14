@@ -5,7 +5,7 @@
 const $ = id => document.getElementById(id);
 const MIN_WITHDRAW = 100;
 let currentUser = null, profile = null, isSignup = false, unsubs = [];
-let myInvestments = [], historyCache = { deposits: [], withdrawals: [], investments: [], profits: [] };
+let myInvestments = [], myClaimRequests = [], historyCache = { deposits: [], withdrawals: [], investments: [], profits: [] };
 let activeHist = "deposits";
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3200); }
@@ -45,9 +45,9 @@ $("toggleAuth").onclick = e => {
 };
 
 $("authBtn").onclick = async () => {
-  const phone = $("phoneInput").value.trim(), pass = $("passwordInput").value;
+  const phone = $("phoneInput").value.replace(/\D/g, ""), pass = $("passwordInput").value;
   $("authError").textContent = "";
-  if (!/^01\d{9}$/.test(phone.replace(/\D/g, ""))) { $("authError").textContent = "সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন (01 দিয়ে শুরু)।"; return; }
+  if (!/^01\d{9}$/.test(phone)) { $("authError").textContent = "সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন (01 দিয়ে শুরু)।"; return; }
   if (pass.length < 6) { $("authError").textContent = "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।"; return; }
   $("authBtn").disabled = true;
   try {
@@ -61,14 +61,28 @@ $("authBtn").onclick = async () => {
         const refDoc = await db.collection("referralCodes").doc(refCodeInput).get();
         if (refDoc.exists && refDoc.data().uid !== cred.user.uid) referredBy = refDoc.data().uid;
       }
-      const myCode = makeRefCode();
-      await db.collection("users").doc(cred.user.uid).set({
-        name, phone, balance: 0, totalInvested: 0, totalProfit: 0,
-        referralCode: myCode, referredBy, status: "active",
-        createdAt: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      // কোড → UID ম্যাপিং, যাতে অন্যের প্রোফাইল না পড়েই রেফারার খোঁজা যায়
-      await db.collection("referralCodes").doc(myCode).set({ uid: cred.user.uid });
+      // রেফারেল কোড অন্যের সঙ্গে মিলে গেলে নতুন কোড নিয়ে আবার চেষ্টা;
+      // প্রোফাইল ও কোড → UID ম্যাপিং একই transaction-এ তৈরি হয়,
+      // যাতে অন্যের প্রোফাইল না পড়েই রেফারার খোঁজা যায়।
+      let created = false;
+      for (let attempt = 0; attempt < 5 && !created; attempt++) {
+        const myCode = makeRefCode();
+        try {
+          await db.runTransaction(async tx => {
+            const codeRef = db.collection("referralCodes").doc(myCode);
+            const codeDoc = await tx.get(codeRef);
+            if (codeDoc.exists) throw new Error("code-collision");
+            tx.set(db.collection("users").doc(cred.user.uid), {
+              name, phone, balance: 0, totalInvested: 0, totalProfit: 0,
+              referralCode: myCode, referredBy, status: "active",
+              createdAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            tx.set(codeRef, { uid: cred.user.uid });
+          });
+          created = true;
+        } catch (e) { if (e.message !== "code-collision") throw e; }
+      }
+      if (!created) throw new Error("রেফারেল কোড তৈরি করা যায়নি, আবার চেষ্টা করুন।");
       toast("অ্যাকাউন্ট তৈরি হয়েছে!");
     } else {
       await auth.signInWithEmailAndPassword(phoneToEmail(phone), pass);
@@ -113,6 +127,9 @@ function startListeners(uid) {
       myInvestments = s.docs.map(d => ({ id: d.id, ...d.data() }));
       historyCache.investments = myInvestments; renderHistory(); renderDashboard();
     }));
+  unsubs.push(db.collection("claimRequests").where("userId", "==", uid).orderBy("createdAt", "desc")
+    .onSnapshot(s => { myClaimRequests = s.docs.map(d => ({ id: d.id, ...d.data() })); renderClaimRequests(); },
+      err => console.warn("claimRequests", err.message)));
   unsubs.push(db.collection("profits").where("userId", "==", uid).orderBy("createdAt", "desc")
     .onSnapshot(s => { historyCache.profits = s.docs.map(d => ({ id: d.id, ...d.data() })); renderHistory(); }));
   unsubs.push(db.collection("referrals").where("referrerId", "==", uid).orderBy("createdAt", "desc")
@@ -158,39 +175,43 @@ function renderDashboard() {
   $("dWithdraw").textContent = `পেন্ডিং: ${pend} · অনুমোদিত: ${appr}`;
 }
 
+// পথ A: লাভ সরাসরি ব্যালেন্সে যোগ হয় না। প্রতি বিনিয়োগের জমা লাভের জন্য
+// claimRequests-এ pending অনুরোধ যায়; অ্যাডমিন যাচাই করে approve করলেই
+// ব্যালেন্স/totalProfit বাড়ে ও profits রেকর্ড হয় (Admin App দেখুন)।
+function renderClaimRequests() {
+  const el = $("claimReqList");
+  if (!el) return;
+  const badge = st => `<span class="badge ${st}">${{ pending: "পেন্ডিং", approved: "অনুমোদিত", rejected: "প্রত্যাখ্যাত" }[st] || st}</span>`;
+  el.innerHTML = myClaimRequests.length ? myClaimRequests.slice(0, 10).map(c =>
+    `<div class="row"><span>${esc(c.planName || "")} · ${taka(c.amount)}<br><span class="muted">${fmtDate(c.createdAt)}</span></span>${badge(c.status)}</div>`
+  ).join("") : `<p class="muted">এখনো কোনো লাভের অনুরোধ পাঠানো হয়নি।</p>`;
+}
+
 $("claimBtn").onclick = async () => {
   if (!currentUser) return;
+  if (profile && profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় লাভের অনুরোধ পাঠানো যাবে না।");
   $("claimBtn").disabled = true;
   try {
-    let claimed = 0;
+    let sent = 0, sentAmount = 0, skippedPending = 0;
     for (const inv of myInvestments.filter(i => i.status === "active")) {
       const due = Math.floor(accruedProfit(inv) * 100) / 100;
       if (due <= 0) continue;
-      await db.runTransaction(async tx => {
-        const invRef = db.collection("investments").doc(inv.id);
-        const userRef = db.collection("users").doc(currentUser.uid);
-        const [invDoc, userDoc] = await Promise.all([tx.get(invRef), tx.get(userRef)]);
-        const fresh = { id: inv.id, ...invDoc.data() };
-        const amount = Math.floor(accruedProfit(fresh) * 100) / 100;
-        if (amount <= 0) return;
-        const matured = fresh.startDate && (Date.now() - fresh.startDate.toMillis()) / 86400000 >= fresh.durationDays;
-        tx.update(invRef, {
-          claimedAmount: (fresh.claimedAmount || 0) + amount,
-          lastClaimedAt: firebase.firestore.FieldValue.serverTimestamp(),
-          status: matured ? "completed" : "active"
-        });
-        tx.update(userRef, {
-          balance: (userDoc.data().balance || 0) + amount,
-          totalProfit: (userDoc.data().totalProfit || 0) + amount
-        });
-        tx.set(db.collection("profits").doc(), {
-          userId: currentUser.uid, investmentId: inv.id, planName: fresh.planName,
-          amount, createdAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
-        claimed += amount;
+      // একই বিনিয়োগের আগের অনুরোধ পেন্ডিং থাকলে নতুন অনুরোধ পাঠানো হবে না
+      const pending = await db.collection("claimRequests")
+        .where("userId", "==", currentUser.uid)
+        .where("investmentId", "==", inv.id)
+        .where("status", "==", "pending").limit(1).get();
+      if (!pending.empty) { skippedPending++; continue; }
+      await db.collection("claimRequests").add({
+        userId: currentUser.uid, investmentId: inv.id, planName: inv.planName,
+        amount: due, status: "pending",
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
       });
+      sent++; sentAmount += due;
     }
-    toast(claimed > 0 ? `✅ ${taka(claimed)} লাভ ব্যালেন্সে যোগ হয়েছে।` : "ক্লেইম করার মতো লাভ এখনো জমেনি।");
+    if (sent > 0) toast(`✅ ${taka(sentAmount)} লাভের অনুরোধ পাঠানো হয়েছে। অ্যাডমিন যাচাই করে ব্যালেন্সে যোগ করবেন।`);
+    else if (skippedPending > 0) toast("আপনার আগের লাভের অনুরোধ এখনো পেন্ডিং আছে। অ্যাডমিন যাচাই করে ব্যালেন্সে যোগ করবেন।");
+    else toast("অনুরোধ করার মতো লাভ এখনো জমেনি।");
   } catch (e) { toast("সমস্যা: " + e.message); }
   finally { $("claimBtn").disabled = false; }
 };
@@ -240,18 +261,24 @@ window.invest = async planId => {
 // ---------- Deposit ----------
 $("depBtn").onclick = async () => {
   const amount = Number($("depAmount").value), trx = $("depTrx").value.trim();
-  if (!amount || amount <= 0) return toast("সঠিক পরিমাণ দিন।");
+  if (!amount || amount <= 0 || amount > 10000000) return toast("সঠিক পরিমাণ দিন (সর্বোচ্চ ৳1,00,00,000)।");
   if (trx.length < 6) return toast("সঠিক Transaction ID দিন।");
+  if (profile && profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় ডিপোজিট করা যাবে না।");
   try {
-    // একই TrxID আগে ব্যবহার হয়েছে কিনা যাচাই (trxIds/{trxId} ডকুমেন্ট দিয়ে)
+    // TrxID রেকর্ড ও ডিপোজিট অনুরোধ একই transaction-এ: মাঝপথে ব্যর্থ হলে
+    // TrxID পুড়ে যাবে না, আর একই TrxID দ্বিতীয়বার ব্যবহারও হবে না
+    // (trxIds/{trxId} আগে থাকলে transaction ব্যর্থ হবে)।
     const trxRef = db.collection("trxIds").doc(trx);
-    const existing = await trxRef.get();
-    if (existing.exists) return toast("⚠️ এই TrxID আগেই ব্যবহার হয়েছে।");
-    await trxRef.set({ userId: currentUser.uid, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
-    await db.collection("deposits").add({
-      userId: currentUser.uid, userPhone: profile.phone, amount,
-      method: $("depMethod").value, trxId: trx, status: "pending",
-      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    const depRef = db.collection("deposits").doc();
+    await db.runTransaction(async tx => {
+      const existing = await tx.get(trxRef);
+      if (existing.exists) throw new Error("এই TrxID আগেই ব্যবহার হয়েছে।");
+      tx.set(trxRef, { userId: currentUser.uid, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+      tx.set(depRef, {
+        userId: currentUser.uid, userPhone: profile.phone, amount,
+        method: $("depMethod").value, trxId: trx, status: "pending",
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
     });
     $("depAmount").value = ""; $("depTrx").value = "";
     toast("✅ ডিপোজিট অনুরোধ পাঠানো হয়েছে। অ্যাডমিন যাচাই করবেন।");
