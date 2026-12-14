@@ -15,7 +15,12 @@ let planDocs = [], planSeats = {};
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3200); }
 function taka(n) { return "৳" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
-function phoneToEmail(phone) { return phone.replace(/\D/g, "") + "@investment.local"; }
+function normalizePhone(phone) {
+  let d = String(phone || "").replace(/\D/g, "");
+  if (d.startsWith("880")) d = "0" + d.slice(3); // +8801... -> 01...
+  return d;
+}
+function phoneToEmail(phone) { return normalizePhone(phone) + "@investment.local"; }
 function fmtDate(ts) { return ts && ts.toDate ? ts.toDate().toLocaleString("bn-BD") : "—"; }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function makeRefCode() { return "INV-" + Math.random().toString(36).slice(2, 8).toUpperCase(); }
@@ -61,7 +66,7 @@ $("toggleAuth").onclick = e => {
 })();
 
 $("authBtn").onclick = async () => {
-  const phone = $("phoneInput").value.replace(/\D/g, ""), pass = $("passwordInput").value;
+  const phone = normalizePhone($("phoneInput").value), pass = $("passwordInput").value;
   $("authError").textContent = "";
   if (!/^01\d{9}$/.test(phone)) { $("authError").textContent = "সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন (01 দিয়ে শুরু)।"; return; }
   if (pass.length < 6) { $("authError").textContent = "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।"; return; }
@@ -125,13 +130,43 @@ auth.onAuthStateChanged(user => {
   if (user) startListeners(user.uid);
 });
 
+// সাইনআপে auth অ্যাকাউন্ট তৈরি হলেও প্রোফাইল তৈরি ব্যর্থ হলে ইউজার আটকে
+// যেতেন। লগইনের পর প্রোফাইল না থাকলে এখানে তৈরি করে দেওয়া হয়।
+let ensuringProfile = false;
+async function ensureProfile(uid) {
+  if (ensuringProfile || !currentUser || currentUser.uid !== uid) return;
+  ensuringProfile = true;
+  try {
+    const phone = normalizePhone((currentUser.email || "").split("@")[0]);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const myCode = makeRefCode();
+      try {
+        await db.runTransaction(async tx => {
+          const codeRef = db.collection("referralCodes").doc(myCode);
+          if ((await tx.get(codeRef)).exists) throw new Error("code-collision");
+          if ((await tx.get(db.collection("users").doc(uid))).exists) return;
+          tx.set(db.collection("users").doc(uid), {
+            name: "User", phone, balance: 0, totalInvested: 0, totalProfit: 0,
+            referralCode: myCode, referredBy: null, status: "active",
+            createdAt: firebase.firestore.FieldValue.serverTimestamp()
+          });
+          tx.set(codeRef, { uid });
+        });
+        return;
+      } catch (e) { if (e.message !== "code-collision") throw e; }
+    }
+  } catch (e) { toast("প্রোফাইল তৈরি হয়নি: " + e.message); }
+  finally { ensuringProfile = false; }
+}
+
 // ---------- Real-time listeners ----------
 function startListeners(uid) {
   unsubs.push(db.collection("users").doc(uid).onSnapshot(doc => {
-    profile = doc.data(); if (!profile) return;
+    profile = doc.data();
+    if (!profile) { ensureProfile(uid); return; }
     if (profile.status === "blocked") toast("⚠️ আপনার অ্যাকাউন্ট ব্লক করা হয়েছে। অ্যাডমিনের সঙ্গে যোগাযোগ করুন।");
     renderProfile(); renderDashboard(); renderCheckin();
-  }));
+  }, err => { console.warn("profile", err.message); toast("প্রোফাইল লোড হয়নি: " + err.message); }));
   unsubs.push(db.collection("plans").orderBy("createdAt", "desc").onSnapshot(s => {
     planDocs = s.docs; renderPlans();
   }, err => console.warn("plans", err.message)));
@@ -320,7 +355,7 @@ function renderInvestments(active) {
     const pct = Math.min(100, Math.max(0, (Date.now() - start) / (inv.durationDays * 86400000) * 100));
     return `<div style="padding:10px 0;border-bottom:1px solid var(--border)">
       <div class="row" style="border:0;padding:0"><span><b>${esc(inv.planName || "")}</b> · ${taka(inv.amount)}<br>
-      <span class="muted">${inv.profitPercent}%/${{ daily: "দিন", weekly: "সপ্তাহ", monthly: "মাস" }[inv.profitPeriod] || inv.profitPeriod} · মেয়াদ শেষ: ${new Date(end).toLocaleDateString("bn-BD")}</span></span>
+      <span class="muted">${esc(inv.profitPercent)}%/${{ daily: "দিন", weekly: "সপ্তাহ", monthly: "মাস" }[inv.profitPeriod] || inv.profitPeriod} · মেয়াদ শেষ: ${new Date(end).toLocaleDateString("bn-BD")}</span></span>
       <span style="text-align:right"><b>${remain}</b><br><span class="muted">জমা লাভ ${taka(accruedProfit(inv))} · ক্লেইম ${taka(inv.claimedAmount || 0)}</span></span></div>
       <div class="progress"><div style="width:${pct.toFixed(1)}%"></div></div>
       ${profitGraph(inv)}
@@ -336,7 +371,7 @@ setInterval(() => { if (currentUser && profile) renderDashboard(); }, 60000);
 function renderClaimRequests() {
   const el = $("claimReqList");
   if (!el) return;
-  const badge = st => `<span class="badge ${st}">${{ pending: "পেন্ডিং", approved: "অনুমোদিত", rejected: "প্রত্যাখ্যাত" }[st] || st}</span>`;
+  const badge = st => `<span class="badge ${esc(st)}">${{ pending: "পেন্ডিং", approved: "অনুমোদিত", rejected: "প্রত্যাখ্যাত" }[st] || st}</span>`;
   el.innerHTML = myClaimRequests.length ? myClaimRequests.slice(0, 10).map(c =>
     `<div class="row"><span>${esc(c.planName || "")} · ${taka(c.amount)}<br><span class="muted">${fmtDate(c.createdAt)}</span></span>${badge(c.status)}</div>`
   ).join("") : `<p class="muted">এখনো কোনো লাভের অনুরোধ পাঠানো হয়নি।</p>`;
@@ -348,17 +383,16 @@ $("claimBtn").onclick = async () => {
   $("claimBtn").disabled = true;
   try {
     let sent = 0, sentAmount = 0, skippedPending = 0;
+    // পেন্ডিং অনুরোধ একবারই এনে সব বিনিয়োগে মেলানো হয়
+    const mine = await db.collection("claimRequests")
+      .where("userId", "==", currentUser.uid).get();
+    const pendingInvIds = new Set(mine.docs
+      .filter(d => d.data().status === "pending")
+      .map(d => d.data().investmentId));
     for (const inv of myInvestments.filter(i => i.status === "active")) {
       const due = Math.floor(accruedProfit(inv) * 100) / 100;
       if (due <= 0) continue;
-      // একই বিনিয়োগের আগের অনুরোধ পেন্ডিং থাকলে নতুন অনুরোধ পাঠানো হবে না
-      // composite index ছাড়া চলতে শুধু userId দিয়ে এনে ক্লায়েন্টে মেলানো হয়
-      const mine = await db.collection("claimRequests")
-        .where("userId", "==", currentUser.uid).get();
-      const hasPending = mine.docs.some(d => {
-        const c = d.data();
-        return c.investmentId === inv.id && c.status === "pending";
-      });
+      const hasPending = pendingInvIds.has(inv.id);
       if (hasPending) { skippedPending++; continue; }
       await db.collection("claimRequests").add({
         userId: currentUser.uid, investmentId: inv.id, planName: inv.planName,
@@ -386,19 +420,21 @@ function renderPlans() {
       : `<br>সিট: ${taken}টি বিনিয়োগ হয়েছে · সীমাহীন`;
     return `<div class="card">
       <div class="row"><b>${esc(p.name)}</b><span class="badge ${p.status === "active" ? "active" : "off"}">${p.status === "active" ? "চালু" : "বন্ধ"}</span></div>
-      <p class="muted">লাভের হার: ${p.profitPercent}% (${periodBn[p.profitPeriod] || p.profitPeriod}) · মেয়াদ: ${p.durationDays} দিন<br>
+      <p class="muted">লাভের হার: ${esc(p.profitPercent)}% (${esc(periodBn[p.profitPeriod] || p.profitPeriod)}) · মেয়াদ: ${esc(p.durationDays)} দিন<br>
       সর্বনিম্ন ${taka(p.minAmount)} · সর্বোচ্চ ${taka(p.maxAmount)}${seatText}</p>
       ${p.status === "active" && !full ? `<input type="number" id="amt-${d.id}" placeholder="বিনিয়োগের পরিমাণ (টাকা)">
-      <button style="width:100%" onclick="invest('${d.id}')">বিনিয়োগ করুন</button>` : ""}
+      <button style="width:100%" onclick="invest('${d.id}', this)">বিনিয়োগ করুন</button>` : ""}
       ${p.status === "active" && full ? `<button style="width:100%" disabled>সিট শেষ হয়ে গেছে</button>` : ""}
     </div>`;
   }).join("") : `<div class="card muted">এখনো কোনো প্ল্যান নেই।</div>`;
 }
 
-window.invest = async planId => {
+window.invest = async (planId, btn) => {
   const amount = Number($("amt-" + planId).value);
   if (!amount || amount <= 0) return toast("সঠিক পরিমাণ দিন।");
+  if (!profile) return toast("প্রোফাইল এখনো লোড হয়নি, একটু অপেক্ষা করুন।");
   if (profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় বিনিয়োগ করা যাবে না।");
+  if (btn) btn.disabled = true; // ডাবল-ক্লিকে দুইবার বিনিয়োগ রোধ
   try {
     await db.runTransaction(async tx => {
       const planRef = db.collection("plans").doc(planId);
@@ -427,6 +463,7 @@ window.invest = async planId => {
     });
     toast("✅ বিনিয়োগ সম্পন্ন হয়েছে।");
   } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { if (btn) btn.disabled = false; }
 };
 
 // ---------- Deposit (শুধু বিকাশ, ৩ ধাপ: পরিমাণ → নম্বর → TrxID) ----------
@@ -479,10 +516,10 @@ $("depCopyBtn").onclick = async () => {
 renderDepositStep();
 
 $("depBtn").onclick = async () => {
-  const amount = Number($("depAmount").value), trx = $("depTrx").value.trim();
+  const amount = Number($("depAmount").value), trx = $("depTrx").value.trim().toUpperCase().replace(/\s+/g, "");
   if (!depBkashNumber()) return toast("অ্যাডমিন এখনো বিকাশ নম্বর সেট করেননি, ডিপোজিট সাবমিট করা যাবে না।");
   if (!amount || amount <= 0 || amount > 10000000) return toast("সঠিক পরিমাণ দিন (সর্বোচ্চ ৳1,00,00,000)।");
-  if (trx.length < 6) return toast("সঠিক Transaction ID দিন।");
+  if (!/^[A-Z0-9-]{6,64}$/.test(trx)) return toast("সঠিক Transaction ID দিন (শুধু ইংরেজি অক্ষর, সংখ্যা ও হাইফেন)।");
   if (profile && profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় ডিপোজিট করা যাবে না।");
   $("depBtn").disabled = true;
   try {
@@ -494,7 +531,7 @@ $("depBtn").onclick = async () => {
     await db.runTransaction(async tx => {
       const existing = await tx.get(trxRef);
       if (existing.exists) throw new Error("এই TrxID আগেই ব্যবহার হয়েছে।");
-      tx.set(trxRef, { userId: currentUser.uid, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+      tx.set(trxRef, { userId: currentUser.uid, depositId: depRef.id, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
       tx.set(depRef, {
         userId: currentUser.uid, userPhone: profile.phone, amount,
         method: "bKash", trxId: trx, status: "pending",
@@ -510,9 +547,11 @@ $("depBtn").onclick = async () => {
 
 // ---------- Withdraw (hold-on-request) ----------
 $("wdBtn").onclick = async () => {
-  const amount = Number($("wdAmount").value), account = $("wdAccount").value.trim();
+  const amount = Number($("wdAmount").value), account = normalizePhone($("wdAccount").value);
   if (!amount || amount < MIN_WITHDRAW) return toast(`সর্বনিম্ন উইথড্র ${taka(MIN_WITHDRAW)}।`);
-  if (!/^01\d{9}$/.test(account.replace(/\D/g, ""))) return toast("সঠিক অ্যাকাউন্ট নম্বর দিন।");
+  if (amount > 10000000) return toast("সর্বোচ্চ উইথড্র ৳1,00,00,000।");
+  if (!/^01\d{9}$/.test(account)) return toast("সঠিক অ্যাকাউন্ট নম্বর দিন (01 দিয়ে শুরু, ১১ সংখ্যা)।");
+  if (!profile) return toast("প্রোফাইল এখনো লোড হয়নি, একটু অপেক্ষা করুন।");
   if (profile.status === "blocked") return toast("অ্যাকাউন্ট ব্লক থাকায় উইথড্র করা যাবে না।");
   $("wdBtn").disabled = true;
   try {
@@ -537,7 +576,11 @@ $("wdBtn").onclick = async () => {
 };
 
 // ---------- Referral / notices / history ----------
-$("copyRefBtn").onclick = () => { navigator.clipboard.writeText(profile.referralCode || ""); toast("কোড কপি হয়েছে।"); };
+$("copyRefBtn").onclick = async () => {
+  if (!profile || !profile.referralCode) return toast("রেফারেল কোড এখনো তৈরি হয়নি।");
+  try { await navigator.clipboard.writeText(profile.referralCode); toast("কোড কপি হয়েছে।"); }
+  catch (e) { toast("কপি হয়নি, কোডটা লিখে নিন: " + profile.referralCode); }
+};
 
 $("shareRefBtn").onclick = async () => {
   if (!profile || !profile.referralCode) return toast("রেফারেল কোড এখনো তৈরি হয়নি।");
@@ -546,8 +589,8 @@ $("shareRefBtn").onclick = async () => {
   if (navigator.share) {
     try { await navigator.share({ title: "Investment", text, url: link }); } catch (e) { /* ব্যবহারকারী বাতিল করেছেন */ }
   } else {
-    await navigator.clipboard.writeText(link);
-    toast("রেফারেল লিংক কপি হয়েছে।");
+    try { await navigator.clipboard.writeText(link); toast("রেফারেল লিংক কপি হয়েছে।"); }
+    catch (e) { toast("লিংকটা লিখে নিন: " + link); }
   }
 };
 
@@ -591,12 +634,12 @@ async function markNoticesRead() {
 
 function renderHistory() {
   const items = historyCache[activeHist] || [];
-  const statusBadge = s => `<span class="badge ${s}">${{ pending: "পেন্ডিং", approved: "অনুমোদিত", rejected: "প্রত্যাখ্যাত", active: "চলমান", completed: "সম্পন্ন" }[s] || s}</span>`;
+  const statusBadge = s => `<span class="badge ${esc(s)}">${{ pending: "পেন্ডিং", approved: "অনুমোদিত", rejected: "প্রত্যাখ্যাত", active: "চলমান", completed: "সম্পন্ন" }[s] || s}</span>`;
   $("historyList").innerHTML = items.length ? items.map(i => {
     let main = "", sub = fmtDate(i.createdAt);
     if (activeHist === "deposits") { main = `${taka(i.amount)} · ${esc(i.method)}`; sub += ` · TrxID: ${esc(i.trxId)}`; }
     if (activeHist === "withdrawals") { main = `${taka(i.amount)} · ${esc(i.method)}`; sub += ` · ${esc(i.accountNumber)}`; }
-    if (activeHist === "investments") { main = `${esc(i.planName)} · ${taka(i.amount)}`; sub += ` · ${i.profitPercent}%/${i.profitPeriod} · ক্লেইম: ${taka(i.claimedAmount)}`; }
+    if (activeHist === "investments") { main = `${esc(i.planName)} · ${taka(i.amount)}`; sub += ` · ${esc(i.profitPercent)}%/${esc(i.profitPeriod)} · ক্লেইম: ${taka(i.claimedAmount)}`; }
     if (activeHist === "profits") { main = `+${taka(i.amount)} · ${esc(i.planName || "")}`; }
     return `<div class="row"><span>${main}<br><span class="muted">${sub}</span></span>${i.status ? statusBadge(i.status) : ""}</div>`;
   }).join("") : `<p class="muted">কোনো রেকর্ড নেই।</p>`;
